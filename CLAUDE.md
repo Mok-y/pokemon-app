@@ -97,6 +97,17 @@ a higher-res original would sharpen them.
   banner and "Add duplicate" button, re-checked when the finish is changed; double buzz. Duplicates tab (`#/dupes`):
   spare copies (qty − 1 per finish), their £ value, by set or by price, −1 button (traded/sold, with Undo),
   Copy trade list / Share. Sort remembered in `pa.dupSort`.
+- **UI polish & accessibility (v0.8.0)**, from `reports/Premium iPhone style PWA UI.md` (not committed):
+  - The user does NOT want VoiceOver work (no spoken announcements / live regions / heading focus on navigation).
+    Keep accessibility visual and touch: contrast, target sizes, focus rings, Reduce Motion, Increase Contrast.
+  - Greys: `--text-3` #8e8e93 (6.4:1 on black; old #6e6e73 failed), `--outline` #6f6f74 for missing-card borders.
+  - Tap targets ≥ 44px (segmented 44, sheet close 44, −1 48, Undo 44, switch labels 44). `:focus-visible` ring.
+  - `prefers-reduced-motion` stops animations (spinner breathes instead); `prefers-contrast: more` lightens greys.
+  - Sheets: `showSheet()`/`closeSheet()` make the page behind `inert`, focus the sheet title, return focus to the
+    tapped card (found again by `data-id` if the grid was redrawn).
+  - Toasts: kinds `ok` (green tick) / `dup` (yellow); with Undo they stay 10 s, paused while touched/focused.
+    iPhone web apps can't vibrate (`haptic()` only works on Android), so feedback is visual.
+  - Prices show their source and "updated …" (card sheet note, scan sheet line). `getPrice()` returns `at`.
 - **ETB catalogue (researched 2026-12-08)**: Bulbapedia's Elite Trainer Box table read in a browser (it 403s fetch
   tools); every promo id/name then checked against TCGdex. XY and most SM/SwSh main-set boxes have no promo; every
   SV/ME box has one (Pokémon Center boxes: same number, stamped). Split boxes: sv01 014/013, sv04 065/066, sv05 097/098,
@@ -140,6 +151,11 @@ a higher-res original would sharpen them.
 - [x] v0.6.0: hover scanning (no shutter), automatic ETB from the catalogue, box promo by picture, reverse holo /
       holo guess from foil shimmer, rarity on the confirm sheet.
 - [x] v0.7.0: duplicate warning on scan, Duplicates tab (spares, value, trade list, −1).
+- [x] v0.8.0: quick wins from the UI report (contrast, tap sizes, focus, reduced motion, sheet focus/inert, 10 s Undo,
+      added tick, price source/date). Full test 2026-12-08: unit 14/14, live hover 5/5, upload 9/12 auto + 2 right-first,
+      1 weak case (very dark photo, no set chosen yet).
+- [ ] Bigger UI work from the report: swipe-down sheets, slide transitions, large titles + collection summary,
+      skeleton loading, in-app text size, value-over-time chart.
 
 ## Next steps
 1. User tests hover scanning with real cards on the iPhone: tune steadiness/contrast thresholds, and the foil thresholds

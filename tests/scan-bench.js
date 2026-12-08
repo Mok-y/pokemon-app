@@ -62,7 +62,7 @@ export async function runUi(cases = UI_CASES) {
     const inp = $('#scan-file'); inp.files = dt.files; inp.dispatchEvent(new Event('change'));
     for (let i = 0; i < 160; i++) { await wait(250); if (!$('#sheet').hidden) break; }
     await wait(300);
-    const shown = $('#sheet').hidden ? '(no sheet)' : $('#sheet').innerText.replace(/\n+/g, ' | ').slice(0, 90);
+    const shown = $('#sheet').hidden ? '(no sheet)' : $('#sheet').innerText.replace(/\n+/g, ' | ').replace(/^DUPLICATE · ×\d+ \| /, '').slice(0, 90);
     const ok = shown.startsWith(`${card.name} | ${lid}/`);
     out.push(`${ok ? 'OK  ' : 'MISS'} ${mode} ${card.name} ${lid}/${set.official} (${Math.round((performance.now() - t0) / 1000)}s): ${shown}`);
   }
@@ -126,7 +126,7 @@ export async function runLive(cases = LIVE_CASES) {
     const t0 = performance.now();
     for (let i = 0; i < 160; i++) { await wait(250); if (!$('#sheet').hidden) break; }
     await wait(300);
-    const shown = $('#sheet').hidden ? '(no sheet)' : $('#sheet').innerText.replace(/\n+/g, ' | ').slice(0, 160);
+    const shown = $('#sheet').hidden ? '(no sheet)' : $('#sheet').innerText.replace(/\n+/g, ' | ').replace(/^DUPLICATE · ×\d+ \| /, '').slice(0, 160);
     const pressed = $('#scan-variant [aria-pressed="true"]')?.dataset.v || '(one variant)';
     const etb = $('#scan-etb-pick')?.value;
     const ok = shown.startsWith(`${card.name} | ${lid}/`);

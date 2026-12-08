@@ -5,7 +5,7 @@ import { getPrice, getRarity, peekPrice, priceMany, defaultVariant, formatGBP, g
 import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.8.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -25,22 +25,35 @@ function setTitle(text, { back = false } = {}) {
   backBtn.hidden = !back;
   document.title = text === 'MOKDEX' ? 'MOKDEX' : `${text} · MOKDEX`;
 }
+
+/** A tap of feedback. iPhone web apps can't vibrate, so callers also show something (toast, flag). */
+const haptic = (pattern) => navigator.vibrate?.(pattern);
 backBtn.addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
 
 function setActiveTab(name) {
   for (const a of document.querySelectorAll('.tab')) a.classList.toggle('active', a.dataset.tab === name);
 }
 
-let toastTimer;
-/** Small message above the tab bar. With action: {label, run} it shows a tappable button (e.g. Undo). */
-export function toast(msg, action) {
-  const el = $('#toast');
+let toastTimer, toastMs = 0;
+const toastEl = $('#toast');
+const armToast = () => { clearTimeout(toastTimer); toastTimer = setTimeout(() => (toastEl.hidden = true), toastMs); };
+/**
+ * Small message above the tab bar. With action: {label, run} it shows a tappable button (e.g. Undo) and stays
+ * 10 s (paused while touched or focused). kind: 'ok' (green tick) or 'dup' (yellow).
+ */
+export function toast(msg, action, kind = '') {
+  const el = toastEl;
   el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button" class="toast-action">${esc(action.label)}</button>` : ''}`;
   if (action) el.querySelector('.toast-action').onclick = () => { el.hidden = true; action.run(); };
+  el.className = 'toast';
+  void el.offsetWidth;  // restart the pop animation
+  if (kind) el.classList.add(...kind.split(' '));
   el.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), action ? 4500 : 2200);
+  toastMs = action ? 10000 : 2600;
+  armToast();
 }
+for (const ev of ['pointerenter', 'focusin']) toastEl.addEventListener(ev, () => clearTimeout(toastTimer));
+for (const ev of ['pointerleave', 'focusout']) toastEl.addEventListener(ev, () => { if (!toastEl.hidden) armToast(); });
 
 /** Header status: offline / syncing / sync problem (tap to open Settings). */
 function renderStatus(s = sync.getState()) {
@@ -85,7 +98,7 @@ function restoreScroll() {
 async function renderSets(token) {
   setTitle('MOKDEX');
   view.innerHTML = `
-    <div class="toolbar"><input class="input" id="set-search" type="search" placeholder="Search sets" autocomplete="off" enterkeyhint="search"></div>
+    <div class="toolbar"><input class="input" id="set-search" type="search" aria-label="Search sets" placeholder="Search sets" autocomplete="off" enterkeyhint="search"></div>
     <div id="sets-body"><div class="spinner"></div></div>`;
   const body = $('#sets-body');
   const search = $('#set-search');
@@ -163,7 +176,7 @@ async function renderSet(setId, token) {
       </div>
     </div>
     <div class="toolbar">
-      <input class="input" id="card-search" type="search" placeholder="Search name or number" autocomplete="off" enterkeyhint="search">
+      <input class="input" id="card-search" type="search" aria-label="Search cards by name or number" placeholder="Search name or number" autocomplete="off" enterkeyhint="search">
       <div class="segmented" role="group" aria-label="Show">
         <button type="button" data-f="all" aria-pressed="true">All</button>
         <button type="button" data-f="owned" aria-pressed="false">Owned</button>
@@ -604,10 +617,38 @@ const backdrop = $('#sheet-backdrop');
 backdrop.addEventListener('click', closeSheet);
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
+let sheetOpener = null;
+const behindSheet = () => [view, $('#topbar'), $('.tabbar')];
+/** Shows the sheet as a modal: page behind is inert, focus goes to the sheet's title (returned on close). */
+function showSheet() {
+  if (sheet.hidden) sheetOpener = document.activeElement;
+  sheet.hidden = false;
+  backdrop.hidden = false;
+  for (const el of behindSheet()) el.inert = true;
+  focusSheet();
+}
+function focusSheet() {
+  const t = sheet.querySelector('.sheet-title');
+  sheet.setAttribute('aria-label', t?.textContent.trim() || 'Card');
+  const target = t || sheet.querySelector('.sheet-close');
+  if (!target) return;
+  if (t) t.tabIndex = -1;
+  target.focus({ preventScroll: true });
+}
 function closeSheet() {
+  const wasOpen = !sheet.hidden;
   sheet.hidden = true;
   backdrop.hidden = true;
   sheet.innerHTML = '';
+  for (const el of behindSheet()) el.inert = false;
+  if (wasOpen && sheetOpener) {
+    // the grid may have been redrawn while the sheet was open: find the same card again by its id
+    const id = sheetOpener.dataset?.id || sheetOpener.closest?.('[data-id],[data-key]')?.dataset.id;
+    const row = !sheetOpener.isConnected && id ? view.querySelector(`[data-id="${CSS.escape(id)}"]`) : null;
+    const back = sheetOpener.isConnected ? sheetOpener : row?.matches('button, a') ? row : row?.querySelector('button, a');
+    back?.focus({ preventScroll: true });
+  }
+  sheetOpener = null;
 }
 
 function etbOptions(selected) {
@@ -669,7 +710,7 @@ async function openCardSheet(card, set) {
         if (next < 0) return;
         store.setQty(card, set.id, v, next);
         b.parentElement.querySelector('output').textContent = next;
-        navigator.vibrate?.(10);
+        haptic(10);
       };
     }
     $('#promo', sheet).onchange = (ev) => store.setPromo(card, set.id, ev.target.checked);
@@ -677,19 +718,19 @@ async function openCardSheet(card, set) {
   };
   draw();
   sheet.dataset.card = card.id;
-  sheet.hidden = false;
-  backdrop.hidden = false;
+  showSheet();
   fillSheetPrices(card);
 }
 
 async function fillSheetPrices(card) {
   const sources = new Set();
+  let at = 0;
   const current = () => sheet.dataset.card === card.id && !sheet.hidden;
   await Promise.all(card.variants.map(async (v) => {
     let text = '—';
     try {
       const p = await getPrice(card.id, v);
-      if (p.gbp != null) { text = `≈ ${formatGBP(p.gbp)}`; sources.add(p.source); }
+      if (p.gbp != null) { text = `≈ ${formatGBP(p.gbp)}`; sources.add(p.source); at = Math.max(at, p.at || 0); }
     } catch { text = 'offline'; }
     const el = current() && sheet.querySelector(`[data-pv="${v}"]`);
     if (el) el.textContent = text;
@@ -698,7 +739,7 @@ async function fillSheetPrices(card) {
   if (!note) return;
   const rates = await getRates();
   note.textContent = sources.size
-    ? `Prices: ${[...sources].join(' / ')} market price, converted to £${rates.date ? ` at ${new Date(rates.date).toLocaleDateString('en-GB')} rates` : ''}. A guide only.`
+    ? `Prices: ${[...sources].join(' / ')} market price, converted to £${rates.date ? ` at ${new Date(rates.date).toLocaleDateString('en-GB')} rates` : ''}${at ? `, updated ${timeAgo(at)}` : ''}. A guide only.`
     : 'No market price available for this card.';
 }
 
@@ -889,7 +930,7 @@ async function renderScan(token) {
       const result = await identify(scan, cardCanvas, quick);
       if (token !== renderToken) return 'error';
       if (isLive && !result.main && !final) return 'missed';
-      navigator.vibrate?.(25);
+      haptic(25);
       result.foil = isLive || live.foil.length >= 4 ? scan.foilGuess(live.foil) : null;
       openScanResult(result, cardCanvas);
       return 'shown';
@@ -980,7 +1021,7 @@ async function renderScan(token) {
 
   $('#shutter').onclick = () => {
     if (!video.videoWidth) { toast('Camera isn’t ready. Use Upload photo.'); return; }
-    navigator.vibrate?.(15);
+    haptic(15);
     processCard((scan) => scan.extractCard(video, guideArea()), { live: false });
   };
   $('#scan-file').onchange = async (ev) => {
@@ -1039,6 +1080,7 @@ async function renderScan(token) {
           <div class="sheet-sub">${esc(displayNumber(card, set))} · ${esc(set.name)}</div>
           <div class="sheet-sub" id="scan-rarity"></div>
           <div class="scan-price" id="scan-price">…</div>
+          <div class="sheet-sub" id="scan-price-src"></div>
           ${result.how === 'image' || (result.how === 'promo' && current === result.main) ? `<div class="sheet-sub">${result.how === 'image' ? 'Matched by picture' : 'This box’s promo'}</div>` : ''}
         </div>
         <div id="scan-dup"></div>
@@ -1056,6 +1098,7 @@ async function renderScan(token) {
       paintDup();
       loadPrice(card);
       loadRarity(card);
+      if (!sheet.hidden) focusSheet();
     };
     // Duplicate check: per finish (a reverse holo of a card you have as normal is new, not a duplicate).
     const paintDup = () => {
@@ -1075,7 +1118,7 @@ async function renderScan(token) {
       if (have && pic) pic.insertAdjacentHTML('beforeend', `<span class="dup-flag">Duplicate · ×${have + 1}</span>`);
       const add = $('#scan-add', sheet);
       if (add) { add.textContent = have ? 'Add duplicate' : 'Add to collection'; add.classList.toggle('dup', !!have); }
-      if (have && !result.buzzed) { result.buzzed = true; navigator.vibrate?.([40, 80, 40]); }
+      if (have && !result.buzzed) { result.buzzed = true; haptic([40, 80, 40]); }
     };
     const altHtml = (o) => `
       <button type="button" class="scan-alt" data-id="${esc(o.card.id)}">
@@ -1094,12 +1137,13 @@ async function renderScan(token) {
         ${result.options.length ? `<div class="scan-alts">${result.options.map(altHtml).join('')}</div>` : ''}
         <h3 class="section-title">Or type the number</h3>
         <div class="toolbar-row">
-          <input class="input" id="scan-num" inputmode="numeric" placeholder="${result.set ? 'e.g. 123' : 'e.g. 123/198'}" style="background:var(--surface-2)">
+          <input class="input" id="scan-num" aria-label="Card number" inputmode="numeric" placeholder="${result.set ? 'e.g. 123' : 'e.g. 123/198'}" style="background:var(--surface-2)">
           <button class="btn primary" id="scan-find" type="button">Find</button>
         </div>
         ${result.set ? '<button class="btn block" id="scan-other" type="button" style="margin-top:10px">Not in this set? Search any set</button>' : ''}
         <p class="note">Tip: hold the card flat, fill the frame and avoid glare on the number.</p>`;
       wire();
+      if (!sheet.hidden) focusSheet();
       $('#scan-find', sheet).onclick = findTyped;
       $('#scan-num', sheet).onkeydown = (e) => { if (e.key === 'Enter') findTyped(); };
     };
@@ -1135,10 +1179,10 @@ async function renderScan(token) {
         const dup = (store.getEntry(card.id)?.q?.[v] || 0) > 0;
         store.addScanned(card, set.id, v, { etb, promo: isPromoSet(set) });
         learnSet(set);
-        navigator.vibrate?.(20);
+        haptic(20);
         closeSheet();
         toast(`${dup ? 'Added duplicate:' : 'Added'} ${card.name} ${displayNumber(card, set)}${v !== 'normal' ? ` (${VARIANT_LABEL[v]})` : ''}${etb ? ` · ${setName(etb)} ETB` : ''}`,
-          { label: 'Undo', run: () => { store.removeOne(card, set.id, v); toast('Removed'); } });
+          { label: 'Undo', run: () => { store.removeOne(card, set.id, v); toast('Removed'); } }, dup ? 'ok dup' : 'ok');
       };
       const other = $('#scan-other', sheet);
       if (other) other.onclick = async () => {
@@ -1164,7 +1208,10 @@ async function renderScan(token) {
       el.textContent = '…';
       try {
         const p = await getPrice(card.id, variant);
-        if ($('#scan-price', sheet) === el) el.textContent = p.gbp != null ? `≈ ${formatGBP(p.gbp)}` : 'No price';
+        if ($('#scan-price', sheet) !== el) return;
+        el.textContent = p.gbp != null ? `≈ ${formatGBP(p.gbp)}` : 'No price';
+        const src = $('#scan-price-src', sheet);
+        if (src) src.textContent = p.gbp != null ? `${p.source} market price${p.at ? ` · updated ${timeAgo(p.at)}` : ''}` : '';
       } catch { el.textContent = 'Price unavailable offline'; }
     }
     async function loadRarity(card) {
@@ -1173,8 +1220,7 @@ async function renderScan(token) {
     }
     draw();
     sheet.dataset.card = 'scan';
-    sheet.hidden = false;
-    backdrop.hidden = false;
+    showSheet();
   }
 }
 
@@ -1270,7 +1316,7 @@ function drawSyncSection(token) {
         <p class="note" style="padding:0 0 10px">Your collection is saved to your private <b>${esc(REPO.repo)}</b> repository on GitHub.
           Paste a fine-grained token that can only read and write that one repository. It stays on this device.</p>
         <div class="stack">
-          <input class="input" id="gh-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" style="background:var(--surface-2)">
+          <input class="input" id="gh-token" type="password" aria-label="GitHub token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" style="background:var(--surface-2)">
           <button class="btn primary block" id="connect" type="button">Connect</button>
           <a class="btn block" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create a token on GitHub</a>
         </div>

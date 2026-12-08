@@ -7,7 +7,9 @@
   --line: rgba(255, 255, 255, 0.09);
   --text: #f5f5f7;
   --text-2: #a1a1a6;
-  --text-3: #6e6e73;
+  --text-3: #8e8e93;   /* 6.4:1 on black, 5.1:1 on --surface (was #6e6e73: failed 4.5:1) */
+  --outline: #6f6f74;  /* non-text borders: 4.2:1 on black */
+  --focus: #f5f5f7;
   --accent: #f5f5f7;
   --danger: #ff6961;
   --radius: 14px;
@@ -114,7 +116,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 
 .input {
   width: 100%; min-height: var(--tap); padding: 0 14px; border-radius: 12px;
-  border: 0; background: var(--surface); outline: none; font-size: 16px;
+  border: 0; background: var(--surface); font-size: 16px;
 }
 .input::placeholder { color: var(--text-3); }
 .input:focus { background: var(--surface-2); }
@@ -123,7 +125,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
   display: flex; padding: 3px; border-radius: 11px; background: var(--surface); gap: 2px;
 }
 .segmented button {
-  flex: 1; min-height: 38px; border: 0; border-radius: 8px; background: none;
+  flex: 1; min-height: 44px; border: 0; border-radius: 8px; background: none;
   font-size: 14px; font-weight: 500; color: var(--text-2);
 }
 .segmented button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); }
@@ -201,7 +203,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
   text-align: center; font-size: 12px; color: var(--text-2);
 }
 .card.missing .card-img img { filter: grayscale(1) brightness(0.45); }
-.card.missing .card-img { outline: 1px dashed var(--surface-3); outline-offset: -1px; }
+.card.missing .card-img { outline: 1px dashed var(--outline); outline-offset: -1px; }
 .card-meta { display: flex; justify-content: space-between; gap: 4px; font-size: 11px; color: var(--text-2); padding: 0 2px; }
 .card-meta b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
 .card.missing .card-meta b { color: var(--text-3); }
@@ -246,7 +248,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .sheet-title { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; margin: 2px 0 4px; }
 .sheet-sub { color: var(--text-2); font-size: 14px; }
 .sheet-close {
-  position: absolute; right: 14px; top: 12px; width: 36px; height: 36px; border-radius: 18px;
+  position: absolute; right: 10px; top: 8px; width: 44px; height: 44px; border-radius: 22px;
   border: 0; background: var(--surface-2); display: grid; place-items: center; color: var(--text-2);
 }
 .sheet-close svg { width: 18px; height: 18px; }
@@ -263,7 +265,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .stepper output { min-width: 34px; text-align: center; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .switch-row { display: flex; align-items: center; gap: 12px; min-height: 56px; }
-.switch-row label { flex: 1; font-weight: 500; }
+.switch-row label { flex: 1; font-weight: 500; min-height: 44px; display: flex; align-items: center; }
 .switch {
   appearance: none; -webkit-appearance: none; width: 51px; height: 31px; border-radius: 16px;
   background: var(--surface-3); position: relative; transition: background 0.2s; flex: none; margin: 0;
@@ -281,7 +283,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 
 /* ---------- Toast ---------- */
 .toast {
-  position: fixed; left: 50%; bottom: calc(var(--tabbar-h) + 14px); transform: translateX(-50%);
+  position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content; bottom: calc(var(--tabbar-h) + 14px);
   z-index: 60; background: #f5f5f7; color: #000; padding: 10px 16px; border-radius: 20px;
   font-size: 14px; font-weight: 600; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
   animation: fade 0.18s; max-width: calc(100vw - 32px);
@@ -299,7 +301,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .toast[hidden] { display: none; }
 .toast-action {
   background: none; border: 0; color: #000; font: inherit; font-weight: 800; text-decoration: underline;
-  min-height: 32px; padding: 0 2px; cursor: pointer;
+  min-height: 44px; padding: 0 6px; cursor: pointer;
 }
 
 /* ---------- Scan ---------- */
@@ -366,3 +368,31 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 }
 .dup-count { display: flex; flex-direction: column; align-items: center; font-size: 17px; font-weight: 700; line-height: 1.1; flex: none; }
 .dup-count small { font-size: 10px; font-weight: 500; color: var(--text-2); }
+
+.btn.dup-minus { min-width: 48px; }
+
+/* ---------- Accessibility ---------- */
+/* Visible focus for keyboard / switch control users (not shown on taps). */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+.input:focus-visible, .select:focus-visible { outline-offset: 0; }
+/* The sheet title takes focus when a sheet opens (so keyboard/Escape work): no ring needed. */
+.sheet-title:focus, .view:focus { outline: none; }
+/* Added-to-collection cue (iPhone web apps can't vibrate). */
+.toast.ok::before {
+  content: ""; width: 18px; height: 18px; flex: none; border-radius: 50%; background: #30d158
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5l4 4 8-9'/%3E%3C/svg%3E") center / 12px no-repeat;
+}
+.toast.dup { background: #ffd60a; }
+.toast.ok { animation: pop 0.32s cubic-bezier(0.3, 1.5, 0.5, 1); }
+@keyframes pop { from { opacity: 0; transform: scale(0.85); } }
+
+/* Less motion when the user asks for it (iPhone: Settings › Accessibility › Motion › Reduce Motion). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  .spinner { border-top-color: var(--surface-3); animation: breathe 1.6s ease-in-out infinite !important; }
+  @keyframes breathe { 50% { border-color: var(--text-2); } }
+}
+/* Higher contrast when the user asks for it (Settings › Accessibility › Display › Increase Contrast). */
+@media (prefers-contrast: more) {
+  :root { --text-2: #c7c7cc; --text-3: #aeaeb2; --line: rgba(255, 255, 255, 0.22); --outline: #8e8e93; }
+}

@@ -66,13 +66,14 @@ export function getRawPrices(cardId) {
   const p = (async () => {
     const key = `price2:${cardId}`;  // v2 adds rarity
     const hit = await kvGet(key).catch(() => undefined);
-    if (hit && Date.now() - hit.fetchedAt < DAY) return hit.data;
+    if (hit && Date.now() - hit.fetchedAt < DAY) return { ...hit.data, fetchedAt: hit.fetchedAt };
     try {
       const data = await loadRaw(cardId);
-      await kvSet(key, { fetchedAt: Date.now(), data });
-      return data;
+      const fetchedAt = Date.now();
+      await kvSet(key, { fetchedAt, data });
+      return { ...data, fetchedAt };
     } catch (err) {
-      if (hit) return hit.data;
+      if (hit) return { ...hit.data, fetchedAt: hit.fetchedAt };
       throw err;
     }
   })().finally(() => inflight.delete(cardId));
@@ -84,16 +85,16 @@ export function getRawPrices(cardId) {
 const memo = new Map();
 
 /**
- * Price of one copy of a card variant in GBP: { gbp, source: 'Cardmarket'|'TCGplayer' } or { gbp: null }.
+ * Price of one copy of a card variant in GBP: { gbp, source: 'Cardmarket'|'TCGplayer', at: ms when fetched } or { gbp: null }.
  */
 export async function getPrice(cardId, variant = 'normal') {
   const [raw, rates] = await Promise.all([getRawPrices(cardId), getRates()]);
   let out = { gbp: null, source: null };
   const cm = cardmarketPrice(raw.cardmarket, variant);
-  if (cm) out = { gbp: cm * rates.EUR, source: 'Cardmarket' };
+  if (cm) out = { gbp: cm * rates.EUR, source: 'Cardmarket', at: raw.fetchedAt };
   else {
     const tp = tcgplayerPrice(raw.tcgplayer, variant);
-    if (tp) out = { gbp: tp * rates.USD, source: 'TCGplayer' };
+    if (tp) out = { gbp: tp * rates.USD, source: 'TCGplayer', at: raw.fetchedAt };
   }
   memo.set(`${cardId}|${variant}`, out);
   return out;
