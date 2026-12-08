@@ -26,6 +26,7 @@ a higher-res original would sharpen them.
 - `js/tcgdex.js`: TCGdex client + IndexedDB cache (series index 1 day, set 7 days, stale data used offline)
 - `js/store.js`: local collection (localStorage `pa.collection`), merge, backup import/export
 - `js/db.js`: tiny IndexedDB key/value wrapper
+- `js/prices.js`: £ prices (TCGdex card detail pricing × ECB rate), cached 1 day in IndexedDB
 - `tools/make-icons.py`: builds icons (square for iOS, rounded/transparent for PC/Android, maskable) and iPhone splash screens
 
 ## Decisions
@@ -45,11 +46,15 @@ a higher-res original would sharpen them.
   Merge = per card, newest `t` wins; never drops a card.
 - **Promo tag**: per card `promo: true` + optional `etb: <setId>` ("which ETB" = which set's Elite Trainer Box).
 - **eBay link** (stage 3): `https://www.ebay.co.uk/sch/i.html?_nkw={name}+{number}/{total}&LH_BIN=1&LH_PrefLoc=1&_sop=15`.
-  The URL loads a search in a real browser (curl gets 403 from bot blocking). Filters not yet checked on the results page.
-- **Prices (verified 2026-12-08, not built yet)**: TCGdex card detail has `pricing.cardmarket` (EUR: `trend`, `avg`, `low`,
+  Verified in a real browser: results page shows Buy It Now, "UK Only" and "Lowest price + P&P" applied (curl gets 403).
+  Keyword search, so other printings with the same number can appear (e.g. Celebrations).
+- **Prices (built in v0.3.0)**: TCGdex card detail has `pricing.cardmarket` (EUR: `trend`, `avg`, `low`,
   `avg7`, `avg30`, plus `-holo` keys = reverse/holo) and `pricing.tcgplayer` (USD, per variant). Plan: Cardmarket `trend`
   (closest market to the UK) × EUR→GBP from `api.frankfurter.dev` (ECB rates, free, no key, CORS `*`), shown as ≈ £.
-  Prices are per card detail call, so fetch on demand and cache ~1 day.
+  Prices are per card detail call (GraphQL has no pricing), so fetched on demand, 6 at a time, cached 1 day.
+  Variant mapping: normal/holo → Cardmarket `trend` (→ `avg7` → `avg`); reverse → `trend-holo` (→ `avg7-holo` → `avg-holo`);
+  0 counts as no price. Falls back to TCGplayer USD (`normal`/`holofoil`/`reverse-holofoil`/`1stEdition*`).
+  Missing list prices each card by its first variant (standard printing). Full set of ~190 cards prices in ~10 s.
 - **GitHub Pages**: free plan = public repo only; no access control on the site. The app is reachable by URL,
   but the collection is only readable with the token.
 
@@ -61,12 +66,14 @@ a higher-res original would sharpen them.
       backup export/import (merge). Tested locally in a 375px viewport: add/remove, variants, secret rares,
       persistence across reload, base1 (holo/1st edition), svp (promos), no console errors.
 - [x] Rename to MOKDEX + user's logo as icon/splash (v0.2.2)
-- [ ] Stage 3: missing list (main/master toggle), eBay links, copy/share as text
-- [ ] Prices (new request 2026-12-08): card value in £, shown on card sheet, set/collection totals, and on scan result
+- [x] Stage 3 (v0.3.0): `#/missing/:setId` with main/master toggle (remembered), sort by number/price, eBay link per card,
+      cost to complete, Copy list (clipboard) and Share (iOS share sheet). Card sheet has eBay button.
+- [x] Prices (v0.3.0): per-variant £ on card sheet, set value + missing count on set page, collection value in Settings.
+      Still to do: price on the scan confirm screen (stage 5).
 - [ ] Stage 4: sync with pokemon-app-data (Contents API, sha-based writes, offline queue, merge on conflict), token setup
 - [ ] Stage 5: scanning (ETB mode OCR → image-hash fallback → any-set mode). ETB mode auto-records which ETB (set) each
       scanned card came from, and shows its price on the confirm screen.
 
 ## Next steps
-1. User tests stage 2 on iPhone and PC.
-2. Stage 3.
+1. User tests stage 3 + prices on iPhone and PC.
+2. Stage 4: sync (walk user through creating the fine-grained token).

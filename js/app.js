@@ -1,8 +1,9 @@
 import { getSeriesIndex, getSet, imageUrl, logoUrl, isMainSet, displayNumber, VARIANT_LABEL } from './tcgdex.js';
 import * as store from './store.js';
 import { kvClear } from './db.js';
+import { getPrice, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
 
-const APP_VERSION = '0.2.2';
+const APP_VERSION = '0.3.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -55,6 +56,7 @@ function route() {
   const token = ++renderToken;
   const [, page, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
   if (page === 'set' && arg) { setActiveTab('sets'); renderSet(decodeURIComponent(arg), token); }
+  else if (page === 'missing' && arg) { setActiveTab('sets'); renderMissing(decodeURIComponent(arg), token); }
   else if (page === 'scan') { setActiveTab('scan'); renderScan(); }
   else if (page === 'settings') { setActiveTab('settings'); renderSettings(); }
   else { setActiveTab('sets'); renderSets(token); }
@@ -140,6 +142,10 @@ async function renderSet(setId, token) {
     <div class="set-hero">
       ${set.logo ? `<img src="${esc(logoUrl(set.logo))}" alt="${esc(set.name)}" crossorigin="anonymous">` : ''}
       <div class="stats" id="stats"></div>
+      <div class="stats">
+        <div class="stat"><div class="stat-label">Value</div><div class="stat-value" id="value">—</div><div class="note" id="value-note" style="padding:2px 0 0"></div></div>
+        <a class="stat stat-link" href="#/missing/${encodeURIComponent(set.id)}"><div class="stat-label">Missing</div><div class="stat-value" id="missing-count">—</div><div class="note" style="padding:2px 0 0">List · eBay links ›</div></a>
+      </div>
     </div>
     <div class="toolbar">
       <input class="input" id="card-search" type="search" placeholder="Search name or number" autocomplete="off" enterkeyhint="search">
@@ -194,6 +200,15 @@ async function renderSet(setId, token) {
       <div class="stat"><div class="stat-label">Master set</div>
         <div class="stat-value">${master}<small>/${set.cards.length}</small></div>
         <div class="bar"><i style="width:${pct(master, set.cards.length)}%"></i></div></div>`;
+    $('#missing-count').innerHTML = `${mainOf - main}<small> main · ${set.cards.length - master} master</small>`;
+    drawValue();
+  }
+
+  let valueRun = 0;
+  function drawValue() {
+    const run = ++valueRun;
+    const items = ownedItems(set.id);
+    showValue(items, $('#value'), $('#value-note'), () => run === valueRun && token === renderToken);
   }
 
   function drawGrid() {
@@ -242,6 +257,174 @@ function cardHtml(c, set) {
     </button>`;
 }
 
+// ---------------------------------------------------------------- value helpers
+/** Every owned copy as { cardId, variant, qty }, optionally for one set. */
+function ownedItems(setId) {
+  const items = [];
+  for (const [cardId, e] of Object.entries(store.getCollection().cards)) {
+    if (setId && e.s !== setId) continue;
+    for (const [variant, qty] of Object.entries(e.q || {})) if (qty > 0) items.push({ cardId, variant, qty });
+  }
+  return items;
+}
+
+/** Fills valueEl with the £ total of items, filling in as prices load. alive() stops stale updates. */
+async function showValue(items, valueEl, noteEl, alive) {
+  if (!items.length) { valueEl.textContent = formatGBP(0); noteEl.textContent = 'Add cards to see their value'; return; }
+  let total = 0, done = 0, unpriced = 0;
+  const add = (it, p) => { done++; if (p?.gbp != null) total += p.gbp * it.qty; else unpriced++; };
+  const paint = () => {
+    if (!alive()) return;
+    valueEl.textContent = `≈ ${formatGBP(total)}`;
+    noteEl.textContent = done < items.length ? `Pricing ${done} of ${items.length}…`
+      : unpriced ? `${unpriced} without a price` : 'Market prices';
+  };
+  const todo = [];
+  for (const it of items) { const p = peekPrice(it.cardId, it.variant); if (p) add(it, p); else todo.push(it); }
+  paint();
+  if (todo.length) await priceMany(todo, (it, p) => { add(it, p); paint(); });
+}
+
+/** eBay UK: Buy It Now, UK sellers only, lowest price + postage first. */
+function ebayUrl(card, set) {
+  const q = `${card.name} ${displayNumber(card, set)}`;
+  return `https://www.ebay.co.uk/sch/i.html?_nkw=${encodeURIComponent(q).replace(/%20/g, '+')}&LH_BIN=1&LH_PrefLoc=1&_sop=15`;
+}
+
+// ---------------------------------------------------------------- missing list
+async function renderMissing(setId, token) {
+  setTitle('Missing', { back: true });
+  view.innerHTML = '<div class="spinner"></div>';
+  let set;
+  try { set = await getSet(setId); } catch {
+    if (token !== renderToken) return;
+    view.innerHTML = `<div class="empty">Couldn’t load this set.<br><br><button class="btn" id="retry">Try again</button></div>`;
+    $('#retry').onclick = () => route();
+    return;
+  }
+  if (token !== renderToken) return;
+  setTitle(`Missing · ${set.name}`, { back: true });
+
+  const state = { scope: localStorage.getItem('pa.missingScope') || 'main', sort: 'number' };
+  const prices = new Map();  // cardId -> { gbp }
+  const canShare = !!navigator.share;
+  view.innerHTML = `
+    <div class="toolbar">
+      <div class="segmented" id="scope" role="group" aria-label="Which set">
+        <button type="button" data-v="main">Main set</button>
+        <button type="button" data-v="master">Master set</button>
+      </div>
+      <div class="toolbar-row">
+        <div class="segmented" id="sort" role="group" aria-label="Sort" style="flex:1">
+          <button type="button" data-v="number">By number</button>
+          <button type="button" data-v="price">By price</button>
+        </div>
+      </div>
+      <div class="toolbar-row">
+        <button class="btn" id="copy" type="button" style="flex:1">Copy list</button>
+        ${canShare ? '<button class="btn" id="share" type="button" style="flex:1">Share</button>' : ''}
+      </div>
+    </div>
+    <div class="stats" style="margin-bottom:14px">
+      <div class="stat"><div class="stat-label">Missing</div><div class="stat-value" id="m-count">—</div></div>
+      <div class="stat"><div class="stat-label">To complete</div><div class="stat-value" id="m-cost">—</div><div class="note" id="m-note" style="padding:2px 0 0"></div></div>
+    </div>
+    <div class="group" id="m-list"></div>`;
+
+  const list = $('#m-list');
+  const missing = () => set.cards.filter((c) => !store.isOwned(c.id) && (state.scope === 'master' || isMainSet(c, set.official)));
+  const priceOf = (c) => prices.get(c.id)?.gbp;
+
+  function sorted(cards) {
+    if (state.sort !== 'price') return cards;
+    return [...cards].sort((a, b) => (priceOf(b) ?? -1) - (priceOf(a) ?? -1));
+  }
+
+  function rowHtml(c) {
+    const img = imageUrl(c, 'low');
+    const p = prices.get(c.id);
+    return `
+      <div class="row miss-row" data-id="${esc(c.id)}">
+        <button type="button" class="miss-open" aria-label="Open ${esc(c.name)}">
+          <span class="thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" crossorigin="anonymous">` : ''}</span>
+          <span class="row-main">
+            <span class="row-title">${esc(c.name)}</span>
+            <span class="row-sub">${esc(displayNumber(c, set))}</span>
+          </span>
+          <span class="price" data-price="${esc(c.id)}">${p ? (p.gbp != null ? formatGBP(p.gbp) : '—') : '…'}</span>
+        </button>
+        <a class="btn ebay" href="${esc(ebayUrl(c, set))}" target="_blank" rel="noopener noreferrer">eBay</a>
+      </div>`;
+  }
+
+  function drawTotals(cards) {
+    const of = state.scope === 'master' ? set.cards.length : (set.official || set.cards.filter((c) => isMainSet(c, set.official)).length);
+    $('#m-count').innerHTML = `${cards.length}<small>/${of}</small>`;
+    let total = 0, known = 0;
+    for (const c of cards) { const g = priceOf(c); if (prices.has(c.id)) known++; if (g != null) total += g; }
+    $('#m-cost').textContent = cards.length ? `≈ ${formatGBP(total)}` : formatGBP(0);
+    $('#m-note').textContent = known < cards.length ? `Pricing ${known} of ${cards.length}…` : cards.length ? 'Standard printing, market price' : '';
+  }
+
+  function draw() {
+    for (const [id, v] of [['scope', state.scope], ['sort', state.sort]]) {
+      for (const b of $(`#${id}`).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === v));
+    }
+    const cards = missing();
+    list.innerHTML = cards.length ? sorted(cards).map(rowHtml).join('') : `<div class="empty">Nothing missing. Set complete!</div>`;
+    drawTotals(cards);
+    loadPrices(cards);
+  }
+
+  let loading = false;
+  async function loadPrices(cards) {
+    const todo = cards.filter((c) => !prices.has(c.id));
+    if (!todo.length || loading) return;
+    loading = true;
+    await priceMany(todo.map((c) => ({ cardId: c.id, variant: defaultVariant(c), card: c })), (it, p) => {
+      if (token !== renderToken) return;
+      prices.set(it.cardId, p);
+      const el = list.querySelector(`[data-price="${CSS.escape(it.cardId)}"]`);
+      if (el) el.textContent = p.gbp != null ? formatGBP(p.gbp) : '—';
+      drawTotals(missing());
+    });
+    loading = false;
+    if (token === renderToken && state.sort === 'price') draw();
+  }
+
+  $('#scope').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.scope = b.dataset.v; localStorage.setItem('pa.missingScope', state.scope); draw();
+  });
+  $('#sort').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.sort = b.dataset.v; draw();
+  });
+  list.addEventListener('click', (e) => {
+    const open = e.target.closest('.miss-open'); if (!open) return;
+    const card = set.cards.find((c) => c.id === open.parentElement.dataset.id);
+    if (card) openCardSheet(card, set);
+  });
+
+  function listText() {
+    const cards = sorted(missing());
+    const label = state.scope === 'master' ? 'master set' : 'main set';
+    const lines = cards.map((c) => {
+      const g = priceOf(c);
+      return `${displayNumber(c, set)} ${c.name}${g != null ? ` (≈ ${formatGBP(g)})` : ''}`;
+    });
+    return `${set.name}: missing ${cards.length} (${label})\n${lines.join('\n')}`;
+  }
+  $('#copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(listText()); toast('Missing list copied'); }
+    catch { toast('Couldn’t copy. Try Share instead.'); }
+  };
+  if (canShare) $('#share').onclick = () => navigator.share({ title: `Missing from ${set.name}`, text: listText() }).catch(() => {});
+
+  draw();
+  const unsub = store.subscribe(() => { if (token !== renderToken) { unsub(); return; } draw(); });
+}
+
 // ---------------------------------------------------------------- card sheet
 const sheet = $('#sheet');
 const backdrop = $('#sheet-backdrop');
@@ -284,7 +467,7 @@ async function openCardSheet(card, set) {
       <div class="group" style="padding:0 14px">
         ${card.variants.map((v) => `
           <div class="variant-row">
-            <span class="variant-name">${VARIANT_LABEL[v] || v}</span>
+            <span class="variant-name">${VARIANT_LABEL[v] || v}<span class="variant-price" data-pv="${v}">…</span></span>
             <div class="stepper">
               <button type="button" data-v="${v}" data-d="-1" aria-label="Remove one ${VARIANT_LABEL[v]}">−</button>
               <output>${e?.q?.[v] || 0}</output>
@@ -292,6 +475,8 @@ async function openCardSheet(card, set) {
             </div>
           </div>`).join('')}
       </div>
+      <p class="note" id="price-note"></p>
+      <a class="btn block" href="${esc(ebayUrl(card, set))}" target="_blank" rel="noopener noreferrer">Search eBay UK</a>
       <h3 class="section-title">Promo</h3>
       <div class="group" style="padding:4px 14px 12px">
         <div class="switch-row">
@@ -322,8 +507,30 @@ async function openCardSheet(card, set) {
     $('#etb', sheet).onchange = (ev) => store.setPromo(card, set.id, true, ev.target.value);
   };
   draw();
+  sheet.dataset.card = card.id;
   sheet.hidden = false;
   backdrop.hidden = false;
+  fillSheetPrices(card);
+}
+
+async function fillSheetPrices(card) {
+  const sources = new Set();
+  const current = () => sheet.dataset.card === card.id && !sheet.hidden;
+  await Promise.all(card.variants.map(async (v) => {
+    let text = '—';
+    try {
+      const p = await getPrice(card.id, v);
+      if (p.gbp != null) { text = `≈ ${formatGBP(p.gbp)}`; sources.add(p.source); }
+    } catch { text = 'offline'; }
+    const el = current() && sheet.querySelector(`[data-pv="${v}"]`);
+    if (el) el.textContent = text;
+  }));
+  const note = current() && sheet.querySelector('#price-note');
+  if (!note) return;
+  const rates = await getRates();
+  note.textContent = sources.size
+    ? `Prices: ${[...sources].join(' / ')} market price, converted to £${rates.date ? ` at ${new Date(rates.date).toLocaleDateString('en-GB')} rates` : ''}. A guide only.`
+    : 'No market price available for this card.';
 }
 
 // ---------------------------------------------------------------- scan (stage 5)
@@ -343,6 +550,7 @@ function renderSettings() {
     <div class="group">
       <div class="row"><span class="row-main">Different cards</span><span class="count">${entries.length}</span></div>
       <div class="row"><span class="row-main">Total copies</span><span class="count">${copies}</span></div>
+      <div class="row"><span class="row-main"><span class="row-title">Value</span><span class="row-sub" id="col-value-note"></span></span><span class="count" id="col-value">—</span></div>
     </div>
 
     <h2 class="section-title">Sync</h2>
@@ -362,6 +570,9 @@ function renderSettings() {
       <p class="note">Set lists and card details come from TCGdex and are saved on this device. Refresh if a new set is missing.</p>
     </div>
     <p class="note" style="text-align:center;margin-top:28px">MOKDEX ${APP_VERSION}</p>`;
+
+  const settingsToken = renderToken;
+  showValue(ownedItems(), $('#col-value'), $('#col-value-note'), () => settingsToken === renderToken);
 
   $('#export').onclick = () => {
     const blob = new Blob([store.exportBackup()], { type: 'application/json' });
