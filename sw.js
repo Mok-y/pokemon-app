@@ -1,6 +1,6 @@
 // Service worker: app shell offline, TCGdex card images cached on first view.
 // Bump VERSION on every deploy so phones pick up the new files.
-const VERSION = 'v0.3.1';
+const VERSION = 'v0.3.2';
 const SHELL = `pa-shell-${VERSION}`;
 const IMAGES = 'pa-images-v1';
 const SHELL_FILES = [
@@ -10,7 +10,11 @@ const SHELL_FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's HTTP cache (GitHub Pages allows 10 minutes), so a new
+  // version never precaches the previous version's files.
+  event.waitUntil(caches.open(SHELL)
+    .then((c) => c.addAll(SHELL_FILES.map((f) => new Request(f, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -40,17 +44,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App files: serve cached copy instantly, refresh it in the background.
+  // App files: served from this version's cache (instant, works offline). New versions arrive as a
+  // new service worker (VERSION bump), which precaches a complete, matching set of files.
   if (url.origin === self.location.origin) {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL);
       const hit = await cache.match(req, { ignoreSearch: true }) || (req.mode === 'navigate' && await cache.match('index.html'));
-      const network = fetch(req).then((res) => {
-        if (res.ok) cache.put(req, res.clone()).catch(() => {});
-        return res;
-      });
-      if (hit) { event.waitUntil(network.catch(() => {})); return hit; }
-      return network;
+      if (hit) return hit;
+      const res = await fetch(req, { cache: 'no-cache' });
+      if (res.ok && !url.pathname.includes('/icons/splash-')) cache.put(req, res.clone()).catch(() => {});
+      return res;
     })());
   }
   // Everything else (TCGdex API, GitHub API) goes straight to the network; the app caches API data itself.

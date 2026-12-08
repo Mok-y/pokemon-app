@@ -19,7 +19,8 @@ a higher-res original would sharpen them.
 ## Structure
 - `index.html`: shell, iOS meta tags, splash screen links
 - `manifest.webmanifest`: name "MOKDEX", standalone, black
-- `sw.js`: service worker. App files: stale-while-revalidate. `assets.tcgdex.net` images/logos: cache-first, kept.
+- `sw.js`: service worker. App files: cache-first from a per-version precache (fetched with `cache: reload` so the
+  HTTP cache never leaks old files in); a new version = a new VERSION. `assets.tcgdex.net` images/logos: cache-first, kept.
   **Bump `VERSION` on every deploy**, and add any new file to `SHELL_FILES`. The page reloads itself once when a new
   service worker takes over (`controllerchange`) and checks for updates on `visibilitychange`, so phones update on next open.
 - `css/app.css`: black/graphite monochrome iOS styling

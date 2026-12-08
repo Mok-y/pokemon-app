@@ -3,7 +3,7 @@ import * as store from './store.js';
 import { kvClear } from './db.js';
 import { getPrice, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
 
-const APP_VERSION = '0.3.1';
+const APP_VERSION = '0.3.2';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
