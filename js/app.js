@@ -3,7 +3,7 @@ import * as store from './store.js';
 import { kvClear } from './db.js';
 import { getPrice, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
 
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.3.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -611,12 +611,16 @@ navigator.storage?.persist?.().catch(() => {});
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   const hadController = !!navigator.serviceWorker.controller;  // false on the very first install
+  // A new version takes over as soon as it's downloaded; reload once so it's used straight away.
+  // Collection edits are saved instantly, so reloading never loses anything.
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    location.reload();
+  });
   navigator.serviceWorker.register('sw.js').then((reg) => {
-    reg.addEventListener('updatefound', () => {
-      const nw = reg.installing;
-      nw?.addEventListener('statechange', () => {
-        if (nw.state === 'activated' && hadController) toast('App updated. Reopen to use the new version.');
-      });
-    });
+    // Home-screen apps often resume rather than restart, so check for updates when brought back.
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
   }).catch(() => {});
 }

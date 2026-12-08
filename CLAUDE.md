@@ -20,7 +20,8 @@ a higher-res original would sharpen them.
 - `index.html`: shell, iOS meta tags, splash screen links
 - `manifest.webmanifest`: name "MOKDEX", standalone, black
 - `sw.js`: service worker. App files: stale-while-revalidate. `assets.tcgdex.net` images/logos: cache-first, kept.
-  **Bump `VERSION` on every deploy**, and add any new file to `SHELL_FILES`.
+  **Bump `VERSION` on every deploy**, and add any new file to `SHELL_FILES`. The page reloads itself once when a new
+  service worker takes over (`controllerchange`) and checks for updates on `visibilitychange`, so phones update on next open.
 - `css/app.css`: black/graphite monochrome iOS styling
 - `js/app.js`: hash router (`#/`, `#/set/:id`, `#/scan`, `#/settings`), views, card sheet
 - `js/tcgdex.js`: TCGdex client + IndexedDB cache (series index 1 day, set 7 days, stale data used offline)
