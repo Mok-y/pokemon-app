@@ -173,13 +173,12 @@ body.has-large .view { padding-top: 6px; }
 /* ---------- Set header: blurred set art, logo, progress rings ---------- */
 .view { overflow-x: clip; }
 .set-hero { position: relative; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 10px 0 22px; isolation: isolate; }
-.set-hero-art {
+.set-hero-glow {
   position: absolute; z-index: -1; left: -16px; right: -16px; top: calc(-1 * (var(--topbar-h) + 12px));
-  width: calc(100% + 32px); height: calc(var(--topbar-h) + 330px); object-fit: cover; object-position: center 30%;
-  filter: blur(22px) saturate(1.15) brightness(0.42); transform: scale(1.2); opacity: 0.75;
-  -webkit-mask: linear-gradient(to bottom, #000 30%, transparent 95%); mask: linear-gradient(to bottom, #000 30%, transparent 95%);
-  pointer-events: none;
+  height: calc(var(--topbar-h) + 340px); pointer-events: none; opacity: 0; transition: opacity 0.6s;
+  -webkit-mask: linear-gradient(to bottom, #000 35%, transparent); mask: linear-gradient(to bottom, #000 35%, transparent);
 }
+.set-hero-glow.on { opacity: 1; }
 .set-hero-logo { max-width: 230px; max-height: 84px; object-fit: contain; filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.6)); }
 .set-hero-name { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; text-align: center; }
 .rings { display: flex; justify-content: center; gap: 36px; width: 100%; }
@@ -711,3 +710,31 @@ html[data-nav="fade"]::view-transition-old(root), html[data-nav="fade"]::view-tr
 .list-tools .segmented.compact { padding: 2px; }
 .finish-name.foil { color: var(--gold); }
 .or-more { color: var(--text-3); font-size: 12px; }
+
+/* Big card at rest: the foil drifts slowly and a soft light sweeps across now and then, so the finish shows
+   without touching it. Stops while you drag the card, and with Reduce Motion. */
+.tilt:not(.active) .tilt-foil { animation: foil-drift 7s ease-in-out infinite alternate; opacity: 0.42; }
+@keyframes foil-drift { from { background-position: 15% 20%; } to { background-position: 85% 80%; } }
+.tilt:not(.active) .tilt-glare {
+  opacity: 1; background: linear-gradient(115deg, transparent 35%, rgba(255, 255, 255, 0.28) 50%, transparent 65%);
+  background-size: 300% 100%; background-position: 120% 0; animation: glare-sweep 5.5s ease-in-out 0.8s infinite;
+}
+@keyframes glare-sweep { 0% { background-position: 120% 0; } 45%, 100% { background-position: -20% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .tilt:not(.active) .tilt-foil, .tilt:not(.active) .tilt-glare { animation: none; }
+  .tilt:not(.active) .tilt-glare { opacity: 0; }
+}
+
+/* ---------- Settings ---------- */
+.about { display: flex; align-items: center; gap: 14px; margin: 4px 0 16px; }
+.about img { width: 64px; height: 64px; border-radius: 15px; box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.15), 0 8px 20px rgba(0, 0, 0, 0.6); }
+.about-name { font-size: 22px; font-weight: 700; letter-spacing: 0.02em; }
+.hero-strip.three { grid-template-columns: 1fr 1fr 1.4fr; }
+.hero-strip.three > * { padding: 12px 14px; }
+button.row, label.row { color: inherit; font: inherit; cursor: pointer; }
+.sync-setup summary { list-style: none; }
+.sync-setup summary::-webkit-details-marker { display: none; }
+.sync-setup summary .chev { transition: transform 0.2s; }
+.sync-setup[open] summary .chev { transform: rotate(90deg); }
+.sync-setup[open] summary { border-bottom: 0.5px solid var(--line); }
+.sync-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--gold); box-shadow: 0 0 8px rgba(230, 189, 106, 0.6); }

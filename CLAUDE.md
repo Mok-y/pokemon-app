@@ -145,10 +145,13 @@ a higher-res original would sharpen them.
 - **Premium pass (v0.11.0)**
   - One accent: warm gold `--gold` #e6bd6a (11:1 on black), only for owned / complete / progress (bars, rings, qty badges,
     owned finish labels, switches, chart line, added tick). Everything else black/graphite with hairline edges, not grey boxes.
-  - Set page header: the set's highest-numbered card art blurred behind the logo (`heroArt`), Main/Master progress rings
+  - Set page header (v0.12.1): a two-colour glow (`setGlow`) from the set logo's own colours, skipping the logo's top
+    third (the shared series badge); yellow/olive hues are pulled to amber. Falls back to the last cards' art if the logo
+    has no colour. Cached per set in `pa.glow5.<setId>`. Main/Master progress rings
     (`ringHtml`, sweep in + count up on first paint), glass strip with Value / Missing.
   - Card sheet: big card (`.tilt`) that follows the finger in 3D with glare; foil sheen masked to the body (reverse) or
     picture (holo) for the finish shown (`data-fin`: tapped tile › owned › first; tapping a finish row switches it).
+    At rest the foil drifts slowly and a soft light sweeps across (off with Reduce Motion).
     `.tilt` is excluded from swipe-to-close.
   - Motion: tiles press in, a newly owned master tile pops with a gold sweep (`just-owned`), stepper number bumps, home
     value counts up when prices are cached. All off with Reduce Motion. Sets without a logo show a gold monogram tile.
@@ -160,6 +163,8 @@ a higher-res original would sharpen them.
     edge (`#jump`, 12 labels, tap or slide) appears once the cards are on screen.
   - Missing / Duplicates: glass summary panel, compact sort + icon Copy/Share. Missing opens on master
     (`pa.missingScope2`, default follows `pa.setLayout`); every row names its finish (gold for foils).
+- **Settings (v0.12.1)**: app header (icon, version), Cards / Copies / Value panel, Display, Backup and Card data as
+  tappable rows, Sync last (collapsed "Keep iPhone and PC in step" row until set up; connected = status, Sync now, Disconnect rows).
 - **ETB catalogue (researched 2026-12-08)**: Bulbapedia's Elite Trainer Box table read in a browser (it 403s fetch
   tools); every promo id/name then checked against TCGdex. XY and most SM/SwSh main-set boxes have no promo; every
   SV/ME box has one (Pokémon Center boxes: same number, stamped). Split boxes: sv01 014/013, sv04 065/066, sv05 097/098,
@@ -218,6 +223,8 @@ a higher-res original would sharpen them.
 - [x] v0.11.0: premium pass (gold accent, set header art + rings, tilting foil card sheet, motion).
 
 - [x] v0.12.0: finish columns + number index + one sticky bar on set page; Missing/Duplicates restyled, master default.
+
+- [x] v0.12.1: header glow from the logo's colours, resting foil shine on the big card, tidier Settings.
 
 ## Next steps
 1. User tests hover scanning with real cards on the iPhone (lens choice, torch). Reverse-holo detection learns from

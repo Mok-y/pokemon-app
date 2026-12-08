@@ -6,7 +6,7 @@ import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 import { recordValue, historyRange, drawLineChart } from './chart.js';
 
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.12.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -130,7 +130,7 @@ addEventListener('hashchange', () => {
   if (!document.startViewTransition || reduceMotion.matches || document.hidden) { route(); scrollTo(0, 0); updateTopbar(); return; }
   document.documentElement.dataset.nav = d > 0 ? 'push' : d < 0 ? 'pop' : 'fade';
   const vt = document.startViewTransition(() => { route(); if (d > 0 || depthOf(next) === 0) scrollTo(0, 0); updateTopbar(); });
-  vt.ready.catch(() => {});  // skipped when another navigation starts first: harmless
+  vt.ready.catch(() => {}); vt.updateCallbackDone.catch(() => {});  // skipped when another navigation starts first: harmless
   vt.finished.catch(() => {}).finally(() => delete document.documentElement.dataset.nav);
 });
 
@@ -275,7 +275,7 @@ async function renderSet(setId, token) {
   const state = { q: '', filter: 'all', layout: localStorage.getItem('pa.setLayout') === 'cards' ? 'cards' : 'master' };
   view.innerHTML = `
     <div class="set-hero">
-      ${heroArt(set) ? `<img class="set-hero-art" src="${esc(heroArt(set))}" alt="" crossorigin="anonymous" aria-hidden="true">` : ''}
+      <div class="set-hero-glow" id="set-glow" aria-hidden="true"></div>
       ${set.logo ? `<img class="set-hero-logo" src="${esc(logoUrl(set.logo))}" alt="${esc(set.name)}" crossorigin="anonymous">` : `<div class="set-hero-name">${esc(set.name)}</div>`}
       <div class="rings" id="stats"></div>
       <div class="hero-strip">
@@ -294,6 +294,7 @@ async function renderSet(setId, token) {
     <nav class="jump" id="jump" aria-label="Jump to card number" hidden></nav>`;
 
   const grid = $('#grid');
+  setGlow(set, $('#set-glow'));
   $('#card-search').addEventListener('input', (e) => { state.q = e.target.value.trim().toLowerCase(); drawGrid(); });
   // Finishes this set is printed in, in order: these are the master view's columns.
   const kinds = ['normal', 'reverse', 'holo', 'firstEdition'].filter((k) => set.cards.some((c) => c.variants.includes(k)));
@@ -475,11 +476,65 @@ function cardHtml(c, set) {
       ${finishPills(c, entry)}
     </button>`;
 }
-/** The set's showpiece art (its highest-numbered card: usually a special illustration rare) for the page header. */
-function heroArt(set) {
-  const withImg = set.cards.filter((c) => c.image);
-  const c = withImg[withImg.length - 1];
-  return c ? imageUrl(c, 'low') : null;
+/**
+ * Header glow in the set's own colours, taken from its logo. The top third of a logo is the series badge
+ * ("Scarlet & Violet", "Mega Evolution") that every set in the series shares, so it is skipped. Vivid pixels
+ * vote by hue; the two strongest hues become two soft light pools. If the logo has no colour (or none
+ * exists) the set's last few cards are used instead. Cached per set on this device.
+ */
+async function setGlow(set, el) {
+  const key = `pa.glow5.${set.id}`;
+  let g = null;
+  try { g = JSON.parse(localStorage.getItem(key)); } catch { /* recompute */ }
+  if (!g) {
+    const cv = document.createElement('canvas'); cv.width = 60; cv.height = 32;
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    const vote = (srcs, votes) => Promise.all(srcs.map(([src, skipTop]) => new Promise((done) => {
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onerror = done;
+      img.onload = () => {
+        try {
+          const sy = img.naturalHeight * skipTop;
+          cx.clearRect(0, 0, 60, 32); cx.drawImage(img, 0, sy, img.naturalWidth, img.naturalHeight - sy, 0, 0, 60, 32);
+          const d = cx.getImageData(0, 0, 60, 32).data;
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] < 128) continue;
+            const r = d[i] / 255, gg = d[i + 1] / 255, b = d[i + 2] / 255;
+            const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), l = (mx + mn) / 2, c = mx - mn;
+            if (c < 0.2 || l < 0.1 || l > 0.9) continue;  // greys, near-black, near-white don't vote
+            let h = mx === r ? ((gg - b) / c) % 6 : mx === gg ? (b - r) / c + 2 : (r - gg) / c + 4;
+            h = (h * 60 + 360) % 360;
+            votes[Math.floor(h / 15)] += c;
+          }
+        } catch { /* tainted canvas: skip */ }
+        done();
+      };
+      img.src = src;
+    })));
+    let votes = new Array(24).fill(0);
+    if (set.logo) await vote([[logoUrl(set.logo), 0.35]], votes);
+    if (votes.reduce((x, y) => x + y, 0) < 5) {
+      votes = new Array(24).fill(0);
+      await vote(set.cards.filter((c) => c.image).slice(-6).map((c) => [imageUrl(c, 'low'), 0]), votes);
+    }
+  const order = votes.map((v, i) => [v, i]).sort((x, y) => y[0] - x[0]);
+    const total = votes.reduce((x, y) => x + y, 0);
+    if (total < 5) g = { none: true };
+    else {
+      const h1 = order[0][1];
+      // second colour: the strongest hue at least 45° away, if it has real weight; else a neighbour for depth
+      const far = order.find(([v, i]) => Math.min(Math.abs(i - h1), 24 - Math.abs(i - h1)) >= 3 && v > order[0][0] * 0.12);
+      g = { h1: h1 * 15 + 7, h2: far ? far[1] * 15 + 7 : h1 * 15 + 37 };
+    }
+    localStorage.setItem(key, JSON.stringify(g));
+  }
+  if (g.none || !el.isConnected) return;
+  // yellows and yellow-greens turn olive when dimmed: pull them to a clean amber instead
+  const clean = (h) => (h >= 45 && h <= 95 ? 40 : h);
+  const glow = (h) => (clean(h) === 40 ? 'hsl(40 90% 55%' : `hsl(${h} 80% 50%`);
+  el.style.background = `radial-gradient(75% 65% at 20% 8%, ${glow(g.h1)} / 0.42), transparent 70%),
+    radial-gradient(70% 60% at 88% 18%, ${glow(g.h2)} / 0.38), transparent 72%)`;
+  el.classList.add('on');
 }
 /** Progress ring: owned / total with the number in the middle. */
 function ringHtml(label, have, of, sub = '') {
@@ -1682,11 +1737,14 @@ function renderSettings() {
   const entries = Object.values(col.cards).filter((e) => store.totalQty(e) > 0);
   const copies = entries.reduce((a, e) => a + store.totalQty(e), 0);
   view.innerHTML = `
-    <h2 class="section-title">Collection</h2>
-    <div class="group">
-      <div class="row"><span class="row-main">Different cards</span><span class="count">${entries.length}</span></div>
-      <div class="row"><span class="row-main">Total copies</span><span class="count">${copies}</span></div>
-      <div class="row"><span class="row-main"><span class="row-title">Value</span><span class="row-sub" id="col-value-note"></span></span><span class="count" id="col-value">—</span></div>
+    <div class="about">
+      <img src="icons/icon-180.png" alt="" width="64" height="64">
+      <div><div class="about-name">MOKDEX</div><div class="note" style="padding:0">Version ${APP_VERSION} · card data from TCGdex</div></div>
+    </div>
+    <div class="hero-strip panel three">
+      <div><span class="stat-label">Cards</span><b>${entries.length}</b></div>
+      <div><span class="stat-label">Copies</span><b>${copies}</b></div>
+      <div><span class="stat-label">Value</span><b id="col-value">—</b><span class="note" id="col-value-note"></span></div>
     </div>
 
     <h2 class="section-title">Display</h2>
@@ -1697,23 +1755,20 @@ function renderSettings() {
       </div>
     </div>
 
-    <h2 class="section-title">Sync</h2>
-    <div id="sync-section"></div>
-
     <h2 class="section-title">Backup</h2>
-    <div class="stack">
-      <button class="btn block" id="export" type="button">Export backup</button>
-      <label class="btn block" for="import-file">Import backup</label>
-      <input type="file" id="import-file" accept="application/json,.json" hidden>
-      <p class="note">Import merges with what’s here: for each card, the most recently changed version wins. Nothing is deleted.</p>
+    <div class="group">
+      <button class="row" id="export" type="button"><span class="row-main"><span class="row-title">Export backup</span><span class="row-sub">Save your collection as a file</span></span>${ICON_CHEV}</button>
+      <label class="row" for="import-file"><span class="row-main"><span class="row-title">Import backup</span><span class="row-sub">Merges in: newest change wins, nothing deleted</span></span>${ICON_CHEV}</label>
     </div>
+    <input type="file" id="import-file" accept="application/json,.json" hidden>
 
     <h2 class="section-title">Card data</h2>
-    <div class="stack">
-      <button class="btn block" id="refresh" type="button">Refresh card data</button>
-      <p class="note">Set lists and card details come from TCGdex and are saved on this device. Refresh if a new set is missing.</p>
+    <div class="group">
+      <button class="row" id="refresh" type="button"><span class="row-main"><span class="row-title">Refresh card data</span><span class="row-sub">Use if a new set is missing</span></span>${ICON_CHEV}</button>
     </div>
-    <p class="note" style="text-align:center;margin-top:28px">MOKDEX ${APP_VERSION}</p>`;
+
+    <h2 class="section-title">Sync</h2>
+    <div id="sync-section"></div>`;
 
   const settingsToken = renderToken;
   showValue(ownedItems(), $('#col-value'), $('#col-value-note'), () => settingsToken === renderToken, (total) => recordValue(total, copies));
@@ -1769,8 +1824,9 @@ function drawSyncSection(token) {
   if (!box) return;
   if (!sync.hasToken()) {
     box.innerHTML = `
-      <div class="group" style="padding:14px">
-        <div class="row-title" style="margin-bottom:4px">Keep iPhone and PC in step</div>
+      <details class="group sync-setup">
+        <summary class="row"><span class="row-main"><span class="row-title">Keep iPhone and PC in step</span><span class="row-sub">Not set up · uses your private GitHub repository</span></span>${ICON_CHEV}</summary>
+        <div style="padding:4px 14px 14px">
         <p class="note" style="padding:0 0 10px">Your collection is saved to your private <b>${esc(REPO.repo)}</b> repository on GitHub.
           Paste a fine-grained token that can only read and write that one repository. It stays on this device.</p>
         <div class="stack">
@@ -1779,7 +1835,8 @@ function drawSyncSection(token) {
           <a class="btn block" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create a token on GitHub</a>
         </div>
         <p class="note" id="sync-error" style="color:var(--danger);padding:8px 0 0" hidden></p>
-      </div>`;
+        </div>
+      </details>`;
     $('#connect').onclick = async () => {
       const btn = $('#connect');
       const err = $('#sync-error');
@@ -1798,12 +1855,9 @@ function drawSyncSection(token) {
   }
   box.innerHTML = `
     <div class="group">
-      <div class="row"><span class="row-main"><span class="row-title">GitHub sync on</span><span class="row-sub" id="sync-line"></span></span></div>
-    </div>
-    <div class="stack" style="margin-top:10px">
-      <button class="btn block" id="sync-now" type="button">Sync now</button>
-      <button class="btn block danger" id="disconnect" type="button">Disconnect this device</button>
-      <p class="note">Disconnecting removes the token from this device only. Your cards stay here and in GitHub.</p>
+      <div class="row"><span class="sync-dot" aria-hidden="true"></span><span class="row-main"><span class="row-title">GitHub sync on</span><span class="row-sub" id="sync-line"></span></span></div>
+      <button class="row" id="sync-now" type="button"><span class="row-main"><span class="row-title">Sync now</span></span>${ICON_CHEV}</button>
+      <button class="row" id="disconnect" type="button"><span class="row-main"><span class="row-title" style="color:var(--danger)">Disconnect this device</span><span class="row-sub">Your cards stay here and in GitHub</span></span></button>
     </div>`;
   const line = $('#sync-line');
   const unsub = sync.onStatus((s) => {
