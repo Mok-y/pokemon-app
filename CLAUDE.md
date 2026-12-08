@@ -152,6 +152,14 @@ a higher-res original would sharpen them.
     `.tilt` is excluded from swipe-to-close.
   - Motion: tiles press in, a newly owned master tile pops with a gold sweep (`just-owned`), stepper number bumps, home
     value counts up when prices are cached. All off with Reduce Motion. Sets without a logo show a gold monogram tile.
+- **Set page & lists (v0.12.0)**
+  - Master view has fixed finish columns (the set's own finishes, e.g. Normal | Reverse holo | Holo) with sticky column
+    headings; a finish a card isn't printed in shows a faint dash. Sets with one finish fall back to the plain grid.
+    Owned tiles: gold tick + qty badge (no caption). Pitch Black ≈ 25,000px tall (was 30,000).
+  - One sticky bar: search + View button (sheet with Show All/Owned/Missing and Layout). Number index down the right
+    edge (`#jump`, 12 labels, tap or slide) appears once the cards are on screen.
+  - Missing / Duplicates: glass summary panel, compact sort + icon Copy/Share. Missing opens on master
+    (`pa.missingScope2`, default follows `pa.setLayout`); every row names its finish (gold for foils).
 - **ETB catalogue (researched 2026-12-08)**: Bulbapedia's Elite Trainer Box table read in a browser (it 403s fetch
   tools); every promo id/name then checked against TCGdex. XY and most SM/SwSh main-set boxes have no promo; every
   SV/ME box has one (Pokémon Center boxes: same number, stamped). Split boxes: sv01 014/013, sv04 065/066, sv05 097/098,
@@ -208,6 +216,8 @@ a higher-res original would sharpen them.
 - [x] v0.10.1–0.10.2: master-set grid shows every finish as its own tile, one row per card, roomier spacing.
 
 - [x] v0.11.0: premium pass (gold accent, set header art + rings, tilting foil card sheet, motion).
+
+- [x] v0.12.0: finish columns + number index + one sticky bar on set page; Missing/Duplicates restyled, master default.
 
 ## Next steps
 1. User tests hover scanning with real cards on the iPhone (lens choice, torch). Reverse-holo detection learns from

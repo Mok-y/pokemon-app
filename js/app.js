@@ -6,7 +6,7 @@ import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 import { recordValue, historyRange, drawLineChart } from './chart.js';
 
-const APP_VERSION = '0.11.0';
+const APP_VERSION = '0.12.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -17,6 +17,9 @@ const backBtn = $('#back');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
 const ICON_CHEV = '<svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>';
+const ICON_FILTER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>';
+const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
+const ICON_SHARE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
 const ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
 // Text size (Settings › Display): scales the page content and sheets, not the top and tab bars.
@@ -127,7 +130,8 @@ addEventListener('hashchange', () => {
   if (!document.startViewTransition || reduceMotion.matches || document.hidden) { route(); scrollTo(0, 0); updateTopbar(); return; }
   document.documentElement.dataset.nav = d > 0 ? 'push' : d < 0 ? 'pop' : 'fade';
   const vt = document.startViewTransition(() => { route(); if (d > 0 || depthOf(next) === 0) scrollTo(0, 0); updateTopbar(); });
-  vt.finished.finally(() => delete document.documentElement.dataset.nav);
+  vt.ready.catch(() => {});  // skipped when another navigation starts first: harmless
+  vt.finished.catch(() => {}).finally(() => delete document.documentElement.dataset.nav);
 });
 
 function restoreScroll() {
@@ -279,37 +283,49 @@ async function renderSet(setId, token) {
         <a href="#/missing/${encodeURIComponent(set.id)}"><span class="stat-label">Missing</span><b id="missing-count">—</b><span class="note">List · eBay links ›</span></a>
       </div>
     </div>
-    <div class="segmented layout-toggle" role="group" aria-label="Layout">
-      <button type="button" data-l="master" aria-pressed="${state.layout === 'master'}">Master set · every finish</button>
-      <button type="button" data-l="cards" aria-pressed="${state.layout === 'cards'}">One per card</button>
-    </div>
-    <div class="toolbar">
-      <input class="input" id="card-search" type="search" aria-label="Search cards by name or number" placeholder="Search name or number" autocomplete="off" enterkeyhint="search">
-      <div class="segmented" role="group" aria-label="Show">
-        <button type="button" data-f="all" aria-pressed="true">All</button>
-        <button type="button" data-f="owned" aria-pressed="false">Owned</button>
-        <button type="button" data-f="missing" aria-pressed="false">Missing</button>
+    <div class="set-bar" id="set-bar">
+      <div class="set-bar-row">
+        <input class="input" id="card-search" type="search" aria-label="Search cards by name or number" placeholder="Search name or number" autocomplete="off" enterkeyhint="search">
+        <button class="btn view-btn" id="view-btn" type="button" aria-haspopup="dialog">${ICON_FILTER}<span id="view-label">All</span></button>
       </div>
+      <div class="fin-cols" id="fin-cols" aria-hidden="true"></div>
     </div>
-    <div class="grid" id="grid"></div>`;
+    <div class="grid" id="grid"></div>
+    <nav class="jump" id="jump" aria-label="Jump to card number" hidden></nav>`;
 
   const grid = $('#grid');
   $('#card-search').addEventListener('input', (e) => { state.q = e.target.value.trim().toLowerCase(); drawGrid(); });
-  for (const b of view.querySelectorAll('.segmented button[data-f]')) {
-    b.addEventListener('click', () => {
-      state.filter = b.dataset.f;
-      for (const x of view.querySelectorAll('.segmented button[data-f]')) x.setAttribute('aria-pressed', String(x === b));
-      drawGrid();
-    });
-  }
-  for (const b of view.querySelectorAll('.segmented button[data-l]')) {
-    b.addEventListener('click', () => {
-      state.layout = b.dataset.l;
-      localStorage.setItem('pa.setLayout', state.layout);
-      for (const x of view.querySelectorAll('.segmented button[data-l]')) x.setAttribute('aria-pressed', String(x === b));
-      drawGrid();
-    });
-  }
+  // Finishes this set is printed in, in order: these are the master view's columns.
+  const kinds = ['normal', 'reverse', 'holo', 'firstEdition'].filter((k) => set.cards.some((c) => c.variants.includes(k)));
+  const FILTERS = [['all', 'All'], ['owned', 'Owned'], ['missing', 'Missing']];
+  // View menu: what to show + layout, in a small sheet (keeps the bar above the cards to one row).
+  $('#view-btn').onclick = () => {
+    const seg = (name, opts, cur) => `<div class="segmented" role="group" data-k="${name}">${opts.map(([v, l]) =>
+      `<button type="button" data-v="${v}" aria-pressed="${v === cur}">${l}</button>`).join('')}</div>`;
+    sheet.dataset.card = '';
+    sheet.innerHTML = `
+      <div class="grabber"></div>
+      <button class="sheet-close" type="button" aria-label="Close">${ICON_CLOSE}</button>
+      <div class="sheet-title" tabindex="-1" style="text-align:center;margin:6px 0 14px">View</div>
+      <h3 class="section-title">Show</h3>
+      ${seg('filter', FILTERS, state.filter)}
+      <h3 class="section-title">Layout</h3>
+      ${seg('layout', [['master', 'Master set · every finish'], ['cards', 'One per card']], state.layout)}
+      <p class="note">Master set shows every finish of every card side by side: ${kinds.map((k) => VARIANT_LABEL[k] || k).join(', ')}.</p>
+      <button class="btn primary block" type="button" id="view-done" style="margin-top:10px">Done</button>`;
+    sheet.querySelector('.sheet-close').onclick = closeSheet;
+    $('#view-done', sheet).onclick = closeSheet;
+    for (const g of sheet.querySelectorAll('.segmented')) {
+      g.onclick = (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        for (const x of g.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+        if (g.dataset.k === 'filter') state.filter = b.dataset.v;
+        else { state.layout = b.dataset.v; localStorage.setItem('pa.setLayout', state.layout); }
+        drawGrid(); scrollTo({ top: Math.min(scrollY, $('#set-bar').offsetTop - 60) });
+      };
+    }
+    showSheet();
+  };
   grid.addEventListener('click', (e) => {
     const el = e.target.closest('.card');
     if (!el) return;
@@ -367,7 +383,13 @@ async function renderSet(setId, token) {
   function drawGrid() {
     const parts = [];
     let dividerShown = false;
-    const master = state.layout === 'master';
+    const master = state.layout === 'master' && kinds.length > 1;  // one finish only: the plain grid says it all
+    const label = FILTERS.find(([v]) => v === state.filter)[1];
+    $('#view-label').textContent = state.layout === 'cards' ? `${label} · per card` : label;
+    $('#view-btn').classList.toggle('on', state.filter !== 'all' || state.layout === 'cards');
+    $('#fin-cols').hidden = !master;
+    $('#fin-cols').style.setProperty('--cols', kinds.length);
+    $('#fin-cols').innerHTML = kinds.map((k) => `<span>${esc(VARIANT_LABEL[k] || k)}</span>`).join('');
     for (const c of set.cards) {
       // Master layout: one row per card (number + name once), its finishes side by side underneath.
       const vs = master && matchesQuery(c) ? c.variants.filter((v) => matchesSlot(c, v)) : [];
@@ -376,11 +398,41 @@ async function renderSet(setId, token) {
         dividerShown = true;
         parts.push(`<div class="secret-divider">Above ${set.official} · secret rares</div>`);
       }
-      parts.push(master ? groupHtml(c, set, vs) : cardHtml(c, set));
+      parts.push(master ? groupHtml(c, set, vs, kinds) : cardHtml(c, set));
     }
     grid.className = master ? 'master-list' : 'grid';
     grid.innerHTML = parts.join('') || `<div class="empty" style="grid-column:1/-1">No cards match.</div>`;
+    drawJump(master);
   }
+
+  // Number index down the right edge (master view): tap or slide to jump through a long set.
+  const jump = $('#jump');
+  function drawJump(master) {
+    const groups = [...grid.querySelectorAll('.mgroup')];
+    if (!master || groups.length < 24) { jump.hidden = true; jump.innerHTML = ''; return; }
+    const n = Math.min(12, groups.length), picks = [];
+    for (let i = 0; i < n; i++) picks.push(Math.round((i * (groups.length - 1)) / (n - 1)));
+    jump.innerHTML = [...new Set(picks)].map((i) => `<button type="button" data-i="${i}" tabindex="-1">${esc(groups[i].dataset.num)}</button>`).join('');
+    jump.hidden = false;
+    onScroll();
+  }
+  const goTo = (b) => {
+    const g = grid.querySelectorAll('.mgroup')[Number(b?.dataset.i)];
+    if (!g) return;
+    scrollTo({ top: g.getBoundingClientRect().top + scrollY - $('#set-bar').getBoundingClientRect().bottom + 2 });
+    for (const x of jump.children) x.classList.toggle('at', x === b);
+  };
+  const atPoint = (e) => { const t = e.touches?.[0] || e; const el = document.elementFromPoint(jump.getBoundingClientRect().left + 10, t.clientY); return el?.closest?.('#jump button'); };
+  jump.addEventListener('touchstart', (e) => { e.preventDefault(); jump.classList.add('dragging'); goTo(atPoint(e)); }, { passive: false });
+  jump.addEventListener('touchmove', (e) => { e.preventDefault(); goTo(atPoint(e)); }, { passive: false });
+  jump.addEventListener('touchend', () => jump.classList.remove('dragging'));
+  jump.addEventListener('click', (e) => goTo(e.target.closest('button')));
+  // show the index only once the cards are on screen
+  function onScroll() {
+    if (token !== renderToken) { removeEventListener('scroll', onScroll); return; }
+    if (!jump.hidden) jump.classList.toggle('show', grid.getBoundingClientRect().top < innerHeight * 0.5);
+  }
+  addEventListener('scroll', onScroll, { passive: true });
 
   function drawAll() { setTitle(set.name, { back: true }); drawStats(); drawGrid(); }
   drawAll();
@@ -397,7 +449,7 @@ async function renderSet(setId, token) {
       const group = grid.querySelector(`.mgroup[data-id="${CSS.escape(id)}"]`);
       if (group) {
         const had = new Set([...group.querySelectorAll('.slot.owned')].map((t) => t.dataset.v));
-        group.outerHTML = groupHtml(card, set, card.variants);
+        group.outerHTML = groupHtml(card, set, card.variants, kinds);
         // newly owned finish: a little pop and a gold sweep
         for (const t of grid.querySelectorAll(`.mgroup[data-id="${CSS.escape(id)}"] .slot.owned`)) if (!had.has(t.dataset.v)) t.classList.add('just-owned');
         continue;
@@ -478,19 +530,23 @@ function slotHtml(c, set, v) {
         ${qty ? `<span class="badge">${qty}</span>` : ''}
         ${entry?.promo ? '<span class="tagdot">PROMO</span>' : ''}
       </span>
-      <span class="finish-label">${qty ? '✓ ' : ''}${esc(label)}</span>
+
     </button>`;
 }
 /** Master-set row: "001 · Tropius  1/2", then that card's finishes side by side. */
-function groupHtml(c, set, vs) {
+function groupHtml(c, set, vs, kinds) {
   const q = store.getEntry(c.id)?.q || {};
   const have = c.variants.filter((v) => q[v] > 0).length;
   const done = have === c.variants.length;
+  // one column per finish the set has, so Normal / Reverse / Holo line up down the page
+  const cells = kinds.map((k) => (vs.includes(k) ? slotHtml(c, set, k)
+    : c.variants.includes(k) ? '<span class="slot-gap"></span>'
+      : '<span class="slot-none" aria-hidden="true"><i></i></span>'));
   return `
-    <section class="mgroup${done ? ' done' : ''}" data-id="${esc(c.id)}">
+    <section class="mgroup${done ? ' done' : ''}" data-id="${esc(c.id)}" data-num="${esc(c.localId)}">
       <div class="mgroup-head"><b>${esc(c.localId)}</b><span class="mgroup-name">${esc(c.name)}</span>
         <span class="mgroup-count">${done ? '✓ ' : ''}${have}/${c.variants.length}</span></div>
-      <div class="mgroup-tiles">${vs.map((v) => slotHtml(c, set, v)).join('')}</div>
+      <div class="mgroup-tiles" style="--cols:${kinds.length}">${cells.join('')}</div>
     </section>`;
 }
 const FINISH_SHORT = { normal: 'N', reverse: 'R', holo: 'H', firstEdition: '1st' };
@@ -566,29 +622,26 @@ async function renderMissing(setId, token) {
   if (token !== renderToken) return;
   setTitle(`Missing · ${set.name}`, { back: true });
 
-  const state = { scope: localStorage.getItem('pa.missingScope') || 'main', sort: 'number' };
+  // master by default, like the set page (pa.missingScope2: the old saved choice defaulted to main)
+  const state = { scope: localStorage.getItem('pa.missingScope2') || (localStorage.getItem('pa.setLayout') === 'cards' ? 'main' : 'master'), sort: 'number' };
   const prices = new Map();  // cardId -> { gbp }
   const canShare = !!navigator.share;
   view.innerHTML = `
-    <div class="toolbar">
-      <div class="segmented" id="scope" role="group" aria-label="Which set">
-        <button type="button" data-v="main">Main set</button>
-        <button type="button" data-v="master">Master set</button>
-      </div>
-      <div class="toolbar-row">
-        <div class="segmented" id="sort" role="group" aria-label="Sort" style="flex:1">
-          <button type="button" data-v="number">By number</button>
-          <button type="button" data-v="price">By price</button>
-        </div>
-      </div>
-      <div class="toolbar-row">
-        <button class="btn" id="copy" type="button" style="flex:1">Copy list</button>
-        ${canShare ? '<button class="btn" id="share" type="button" style="flex:1">Share</button>' : ''}
-      </div>
+    <div class="hero-strip panel">
+      <div><span class="stat-label">Missing</span><b id="m-count">—</b><span class="note">${esc(set.name)}</span></div>
+      <div><span class="stat-label">To complete</span><b id="m-cost">—</b><span class="note" id="m-note"></span></div>
     </div>
-    <div class="stats" style="margin-bottom:14px">
-      <div class="stat"><div class="stat-label">Missing</div><div class="stat-value" id="m-count">—</div></div>
-      <div class="stat"><div class="stat-label">To complete</div><div class="stat-value" id="m-cost">—</div><div class="note" id="m-note" style="padding:2px 0 0"></div></div>
+    <div class="segmented" id="scope" role="group" aria-label="Which set" style="margin-bottom:10px">
+      <button type="button" data-v="master">Master set · every finish</button>
+      <button type="button" data-v="main">Main set</button>
+    </div>
+    <div class="toolbar-row list-tools">
+      <div class="segmented compact" id="sort" role="group" aria-label="Sort" style="flex:1">
+        <button type="button" data-v="number">Number</button>
+        <button type="button" data-v="price">Price</button>
+      </div>
+      <button class="icon-btn" id="copy" type="button" aria-label="Copy list">${ICON_COPY}</button>
+      ${canShare ? `<button class="icon-btn" id="share" type="button" aria-label="Share list">${ICON_SHARE}</button>` : ''}
     </div>
     <div class="group" id="m-list"></div>`;
 
@@ -613,12 +666,12 @@ async function renderMissing(setId, token) {
     const img = imageUrl(c, 'low');
     const p = prices.get(key(it));
     return `
-      <div class="row miss-row" data-id="${esc(c.id)}">
+      <div class="row miss-row" data-id="${esc(c.id)}" data-v="${esc(v)}">
         <button type="button" class="miss-open" aria-label="Open ${esc(c.name)}${slot ? `, ${esc(VARIANT_LABEL[v] || v)}` : ''}">
           <span class="thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" crossorigin="anonymous">` : ''}</span>
           <span class="row-main">
             <span class="row-title">${esc(c.name)}</span>
-            <span class="row-sub">${esc(displayNumber(c, set))}${slot ? ` · <b class="finish-name">${esc(VARIANT_LABEL[v] || v)}</b>` : ''}</span>
+            <span class="row-sub">${esc(displayNumber(c, set))} · <b class="finish-name${v === 'normal' ? '' : ' foil'}">${esc(VARIANT_LABEL[v] || v)}</b>${slot ? '' : c.variants.length > 1 ? ' <span class="or-more">or any finish</span>' : ''}</span>
           </span>
           <span class="price" data-price="${esc(key(it))}">${p ? (p.gbp != null ? formatGBP(p.gbp) : '—') : '…'}</span>
         </button>
@@ -665,7 +718,7 @@ async function renderMissing(setId, token) {
 
   $('#scope').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    state.scope = b.dataset.v; localStorage.setItem('pa.missingScope', state.scope); draw();
+    state.scope = b.dataset.v; localStorage.setItem('pa.missingScope2', state.scope); draw();
   });
   $('#sort').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -674,7 +727,7 @@ async function renderMissing(setId, token) {
   list.addEventListener('click', (e) => {
     const open = e.target.closest('.miss-open'); if (!open) return;
     const card = set.cards.find((c) => c.id === open.parentElement.dataset.id);
-    if (card) openCardSheet(card, set);
+    if (card) openCardSheet(card, set, open.parentElement.dataset.v);
   });
 
   function listText() {
@@ -709,19 +762,17 @@ async function renderDupes(token) {
   const state = { sort: localStorage.getItem('pa.dupSort') || 'set' };
   const canShare = !!navigator.share;
   view.innerHTML = `
-    <div class="stats" style="margin-bottom:12px">
-      <div class="stat"><div class="stat-label">Spare copies</div><div class="stat-value" id="d-count">—</div><div class="note" id="d-cards" style="padding:2px 0 0"></div></div>
-      <div class="stat"><div class="stat-label">Spares worth</div><div class="stat-value" id="d-value">—</div><div class="note" id="d-note" style="padding:2px 0 0"></div></div>
+    <div class="hero-strip panel">
+      <div><span class="stat-label">Spare copies</span><b id="d-count">—</b><span class="note" id="d-cards"></span></div>
+      <div><span class="stat-label">Spares worth</span><b id="d-value">—</b><span class="note" id="d-note"></span></div>
     </div>
-    <div class="toolbar">
-      <div class="segmented" id="d-sort" role="group" aria-label="Sort">
+    <div class="toolbar-row list-tools">
+      <div class="segmented compact" id="d-sort" role="group" aria-label="Sort" style="flex:1">
         <button type="button" data-v="set">By set</button>
         <button type="button" data-v="price">By price</button>
       </div>
-      <div class="toolbar-row">
-        <button class="btn" id="d-copy" type="button" style="flex:1">Copy trade list</button>
-        ${canShare ? '<button class="btn" id="d-share" type="button" style="flex:1">Share</button>' : ''}
-      </div>
+      <button class="icon-btn" id="d-copy" type="button" aria-label="Copy trade list">${ICON_COPY}</button>
+      ${canShare ? `<button class="icon-btn" id="d-share" type="button" aria-label="Share trade list">${ICON_SHARE}</button>` : ''}
     </div>
     <div id="d-list">${skeletonRows(4)}</div>
     <p class="note">A duplicate is a second copy of the same card in the same finish. A reverse holo of a card you have as normal counts as a different card.</p>`;
@@ -745,7 +796,7 @@ async function renderDupes(token) {
           <span class="thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" crossorigin="anonymous">` : ''}</span>
           <span class="row-main">
             <span class="row-title">${esc(c?.name || it.cardId)}</span>
-            <span class="row-sub">${esc(c && set ? displayNumber(c, set) : it.localId)} · ${esc(VARIANT_LABEL[it.variant] || it.variant)}</span>
+            <span class="row-sub">${esc(c && set ? displayNumber(c, set) : it.localId)} · <b class="finish-name${it.variant === 'normal' ? '' : ' foil'}">${esc(VARIANT_LABEL[it.variant] || it.variant)}</b></span>
           </span>
           <span class="dup-count">×${it.spare}<small>spare</small></span>
           <span class="price" data-price="${esc(key(it))}">${p ? (p.gbp != null ? formatGBP(p.gbp) : '—') : '…'}</span>
