@@ -6,7 +6,7 @@ import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 import { recordValue, historyRange, drawLineChart } from './chart.js';
 
-const APP_VERSION = '0.10.0';
+const APP_VERSION = '0.10.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -268,7 +268,7 @@ async function renderSet(setId, token) {
   if (token !== renderToken) return;
   setTitle(set.name, { back: true });
 
-  const state = { q: '', filter: 'all' };
+  const state = { q: '', filter: 'all', layout: localStorage.getItem('pa.setLayout') === 'cards' ? 'cards' : 'master' };
   view.innerHTML = `
     <div class="set-hero">
       ${set.logo ? `<img src="${esc(logoUrl(set.logo))}" alt="${esc(set.name)}" crossorigin="anonymous">` : ''}
@@ -277,6 +277,10 @@ async function renderSet(setId, token) {
         <div class="stat"><div class="stat-label">Value</div><div class="stat-value" id="value">—</div><div class="note" id="value-note" style="padding:2px 0 0"></div></div>
         <a class="stat stat-link" href="#/missing/${encodeURIComponent(set.id)}"><div class="stat-label">Missing</div><div class="stat-value" id="missing-count">—</div><div class="note" style="padding:2px 0 0">List · eBay links ›</div></a>
       </div>
+    </div>
+    <div class="segmented layout-toggle" role="group" aria-label="Layout">
+      <button type="button" data-l="master" aria-pressed="${state.layout === 'master'}">Master set · every finish</button>
+      <button type="button" data-l="cards" aria-pressed="${state.layout === 'cards'}">One per card</button>
     </div>
     <div class="toolbar">
       <input class="input" id="card-search" type="search" aria-label="Search cards by name or number" placeholder="Search name or number" autocomplete="off" enterkeyhint="search">
@@ -290,10 +294,18 @@ async function renderSet(setId, token) {
 
   const grid = $('#grid');
   $('#card-search').addEventListener('input', (e) => { state.q = e.target.value.trim().toLowerCase(); drawGrid(); });
-  for (const b of view.querySelectorAll('.segmented button')) {
+  for (const b of view.querySelectorAll('.segmented button[data-f]')) {
     b.addEventListener('click', () => {
       state.filter = b.dataset.f;
-      for (const x of view.querySelectorAll('.segmented button')) x.setAttribute('aria-pressed', String(x === b));
+      for (const x of view.querySelectorAll('.segmented button[data-f]')) x.setAttribute('aria-pressed', String(x === b));
+      drawGrid();
+    });
+  }
+  for (const b of view.querySelectorAll('.segmented button[data-l]')) {
+    b.addEventListener('click', () => {
+      state.layout = b.dataset.l;
+      localStorage.setItem('pa.setLayout', state.layout);
+      for (const x of view.querySelectorAll('.segmented button[data-l]')) x.setAttribute('aria-pressed', String(x === b));
       drawGrid();
     });
   }
@@ -301,16 +313,27 @@ async function renderSet(setId, token) {
     const el = e.target.closest('.card');
     if (!el) return;
     const card = set.cards.find((c) => c.id === el.dataset.id);
-    if (card) openCardSheet(card, set);
+    if (card) openCardSheet(card, set, el.dataset.v);
   });
 
-  function matches(card) {
+  const slotOwned = (card, v) => (store.getEntry(card.id)?.q?.[v] || 0) > 0;
+  function matchesSlot(card, v) {
+    if (state.filter === 'owned') return slotOwned(card, v);
+    if (state.filter === 'missing') return !slotOwned(card, v);
+    return true;
+  }
+
+  function matchesQuery(card) {
     const q = state.q;
     if (q) {
       const num = q.match(/^#?(\d+)(?:\/\d*)?$/);
       if (num) { if (parseInt(card.localId, 10) !== parseInt(num[1], 10)) return false; }
       else if (!card.name.toLowerCase().includes(q) && !card.localId.toLowerCase().includes(q)) return false;
     }
+    return true;
+  }
+  function matches(card) {
+    if (!matchesQuery(card)) return false;
     if (state.filter === 'owned') return store.isOwned(card.id);
     if (state.filter === 'missing') return !store.isOwned(card.id);
     return true;
@@ -348,13 +371,18 @@ async function renderSet(setId, token) {
   function drawGrid() {
     const parts = [];
     let dividerShown = false;
+    const master = state.layout === 'master';
     for (const c of set.cards) {
-      if (!matches(c)) continue;
+      // Master layout: every finish of a card gets its own tile, side by side in set order.
+      const tiles = master
+        ? (matchesQuery(c) ? c.variants.filter((v) => matchesSlot(c, v)).map((v) => slotHtml(c, set, v)) : [])
+        : (matches(c) ? [cardHtml(c, set)] : []);
+      if (!tiles.length) continue;
       if (!dividerShown && !isMainSet(c, set.official) && set.official) {
         dividerShown = true;
-        parts.push(`<div class="secret-divider">Above ${set.official} · master set only</div>`);
+        parts.push(`<div class="secret-divider">Above ${set.official} · secret rares</div>`);
       }
-      parts.push(cardHtml(c, set));
+      parts.push(...tiles);
     }
     grid.innerHTML = parts.join('') || `<div class="empty" style="grid-column:1/-1">No cards match.</div>`;
   }
@@ -369,9 +397,11 @@ async function renderSet(setId, token) {
     drawStats();
     if (!ids || state.filter !== 'all') { drawGrid(); return; }
     for (const id of ids) {
-      const el = grid.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
       const card = set.cards.find((c) => c.id === id);
-      if (el && card) el.outerHTML = cardHtml(card, set);
+      if (!card) continue;
+      for (const el of grid.querySelectorAll(`.card[data-id="${CSS.escape(id)}"]`)) {
+        el.outerHTML = el.dataset.v ? slotHtml(card, set, el.dataset.v) : cardHtml(card, set);
+      }
     }
   });
 }
@@ -389,6 +419,25 @@ function cardHtml(c, set) {
       </span>
       <span class="card-meta"><b>${esc(c.localId)}</b><span>${esc(c.name)}</span></span>
       ${finishPills(c, entry)}
+    </button>`;
+}
+const FINISH_TILE = { normal: 'Normal', reverse: 'Reverse holo', holo: 'Holo', firstEdition: '1st edition' };
+/** Master-set tile: one card in one finish. Reverse/holo tiles carry a foil sheen and a label. */
+function slotHtml(c, set, v) {
+  const entry = store.getEntry(c.id);
+  const qty = entry?.q?.[v] || 0;
+  const img = imageUrl(c, 'low');
+  const label = FINISH_TILE[v] || VARIANT_LABEL[v] || v;
+  return `
+    <button type="button" class="card slot fin-${esc(v)} ${qty ? 'owned' : 'missing'}" data-id="${esc(c.id)}" data-v="${esc(v)}" aria-label="${esc(c.name)} ${esc(displayNumber(c, set))}, ${esc(label)}${qty ? `, owned ${qty}` : ', missing'}">
+      <span class="card-img">
+        ${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async" crossorigin="anonymous">` : `<span class="noimg">${esc(c.name)}</span>`}
+        ${v === 'normal' ? '' : '<span class="foil-sheen"></span>'}
+        ${qty ? `<span class="badge">${qty}</span>` : ''}
+        ${entry?.promo ? '<span class="tagdot">PROMO</span>' : ''}
+      </span>
+      <span class="card-meta"><b>${esc(c.localId)}</b><span>${esc(c.name)}</span></span>
+      <span class="finish-label">${esc(label)}</span>
     </button>`;
 }
 const FINISH_SHORT = { normal: 'N', reverse: 'R', holo: 'H', firstEdition: '1st' };
@@ -835,7 +884,7 @@ function etbOptions(selected) {
   return opts.join('');
 }
 
-async function openCardSheet(card, set) {
+async function openCardSheet(card, set, focusV) {
   if (!seriesCache) { try { seriesCache = await getSeriesIndex(); } catch { /* ETB list just stays empty */ } }
   const draw = () => {
     const e = store.getEntry(card.id);
@@ -856,7 +905,7 @@ async function openCardSheet(card, set) {
       <h3 class="section-title">Owned</h3>
       <div class="group" style="padding:0 14px">
         ${finishes.map((v) => `
-          <div class="variant-row">
+          <div class="variant-row${v === focusV && finishes.length > 1 ? ' focus' : ''}">
             <span class="variant-name">${VARIANT_LABEL[v] || v}<span class="variant-price" data-pv="${v}">…</span></span>
             <div class="stepper">
               <button type="button" data-v="${v}" data-d="-1" aria-label="Remove one ${VARIANT_LABEL[v]}">−</button>

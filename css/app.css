@@ -485,6 +485,32 @@ html[data-nav="fade"]::view-transition-old(root), html[data-nav="fade"]::view-tr
 .finishes i.have { background: var(--text); border-color: var(--text); color: #000; }
 .finish-name { font-weight: 600; color: var(--text); }
 
+/* ---------- Master-set layout: one tile per card per finish ---------- */
+.layout-toggle { margin-bottom: 10px; }
+.finish-label {
+  align-self: flex-start; margin: 0 2px; font-size: 10px; font-weight: 700; letter-spacing: 0.02em;
+  line-height: 16px; padding: 0 5px; border-radius: 5px; border: 1px solid var(--outline); color: var(--text-2);
+}
+.slot.owned .finish-label { background: var(--text); border-color: var(--text); color: #000; }
+.slot.fin-reverse .finish-label { border-style: dashed; }
+.slot.owned.fin-reverse .finish-label { border-style: solid; }
+/* foil sheen so reverse holo / holo tiles read differently from the normal next to them */
+.foil-sheen { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; }
+.fin-reverse .foil-sheen {
+  background: linear-gradient(125deg, transparent 15%, rgba(255, 120, 200, 0.28) 30%, rgba(120, 220, 255, 0.3) 45%,
+    rgba(255, 240, 140, 0.28) 60%, transparent 78%);
+  /* reverse holo shines on the card body, not the picture */
+  -webkit-mask: linear-gradient(to bottom, #000 0 9%, transparent 9% 52%, #000 52%);
+  mask: linear-gradient(to bottom, #000 0 9%, transparent 9% 52%, #000 52%);
+}
+.fin-holo .foil-sheen, .fin-firstEdition .foil-sheen {
+  background: linear-gradient(125deg, transparent 20%, rgba(255, 255, 255, 0.3) 40%, rgba(180, 220, 255, 0.25) 55%, transparent 75%);
+  -webkit-mask: linear-gradient(to bottom, transparent 9%, #000 9% 52%, transparent 52%);
+  mask: linear-gradient(to bottom, transparent 9%, #000 9% 52%, transparent 52%);
+}
+.slot.missing .foil-sheen { opacity: 0.45; }
+.variant-row.focus { background: var(--surface-2, rgba(255,255,255,0.06)); margin: 0 -14px; padding: 0 14px; border-radius: 10px; }
+
 /* ---------- Camera tools ---------- */
 .cam-torch {
   position: absolute; right: 10px; top: 10px; width: 44px; height: 44px; border-radius: 22px; border: 0;

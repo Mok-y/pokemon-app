@@ -1,6 +1,6 @@
 // Service worker: app shell offline, TCGdex card images cached on first view.
 // Bump VERSION on every deploy so phones pick up the new files.
-const VERSION = 'v0.10.0';
+const VERSION = 'v0.10.1';
 const SHELL = `pa-shell-${VERSION}`;
 const IMAGES = 'pa-images-v1';
 const SHELL_FILES = [

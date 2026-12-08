@@ -56,7 +56,10 @@ a higher-res original would sharpen them.
 - **Main vs master set**: main = numeric `localId` ≤ `official`. Master set (v0.10.0) = every card in every finish
   (normal / reverse holo / holo / 1st edition), as collectors count it: Pitch Black (me05) = 84 main, 194 master.
   Set page counts finish slots (`masterSlots`), tiles show N/R/H pills (filled = owned), the master Missing list
-  is one row per missing card × finish (eBay search adds "reverse holo"). Sets with `official = 0` count every card as main.
+  is one row per missing card × finish (eBay search adds "reverse holo").
+  - Set page layout toggle (`pa.setLayout`, default `master`): "Master set · every finish" shows one tile per card ×
+    finish in set order (001 Normal, 001 Reverse holo, 002 …; Pitch Black = 194 tiles), each with its own owned state,
+    finish label and foil sheen; tapping opens the card sheet with that finish highlighted. "One per card" = old grid. Sets with `official = 0` count every card as main.
   - TCGdex flags sv/me "Rare" cards as normal + holo + reverse, but they're only printed holo: `variantList` drops
     `normal` for sv/me Rares (gives Pitch Black 194, not 199). Set cache key `set2:` (cards carry `rarity`).
 - **Collection format** (`schema: 1`): `cards[cardId] = { s, l, q: {variant: qty}, qt: {variant: ms}, promo, etb, pt, t }`.
@@ -191,6 +194,8 @@ a higher-res original would sharpen them.
 - [x] v0.10.0: master set by finish (Pitch Black 194), finish pills, per-finish Missing list; camera 4K/macro lens/
       torch/sharpest frame; reverse-holo detection with tilt prompt and learning from confirmed adds.
       Bench: live hover 5/5 finish picks; upload 9–11/12 depending on run (v0.9 code gives the same misses here).
+
+- [x] v0.10.1: master-set grid shows every finish as its own tile, side by side in set order.
 
 ## Next steps
 1. User tests hover scanning with real cards on the iPhone (lens choice, torch). Reverse-holo detection learns from
