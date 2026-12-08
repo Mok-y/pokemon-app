@@ -1,0 +1,411 @@
+import { getSeriesIndex, getSet, imageUrl, logoUrl, isMainSet, displayNumber, VARIANT_LABEL } from './tcgdex.js';
+import * as store from './store.js';
+import { kvClear } from './db.js';
+
+const APP_VERSION = '0.2.0';
+const $ = (sel, root = document) => root.querySelector(sel);
+const view = $('#view');
+const titleEl = $('#title');
+const backBtn = $('#back');
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
+const ICON_CHEV = '<svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>';
+const ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+let renderToken = 0;  // ignore late async renders after navigating away
+let seriesCache = null;
+
+// ---------------------------------------------------------------- shell
+function setTitle(text, { back = false } = {}) {
+  titleEl.textContent = text;
+  backBtn.hidden = !back;
+  document.title = text === 'Pokemon App' ? 'Pokemon App' : `${text} · Pokemon App`;
+}
+backBtn.addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
+
+function setActiveTab(name) {
+  for (const a of document.querySelectorAll('.tab')) a.classList.toggle('active', a.dataset.tab === name);
+}
+
+let toastTimer;
+export function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), 2200);
+}
+
+function updateNetStatus() {
+  $('#status').textContent = navigator.onLine ? '' : 'Offline';
+}
+addEventListener('online', updateNetStatus);
+addEventListener('offline', updateNetStatus);
+
+// ---------------------------------------------------------------- router
+const scrollMemory = {};
+let currentKey = '';
+
+function route() {
+  scrollMemory[currentKey] = scrollY;
+  closeSheet();
+  const hash = location.hash || '#/';
+  currentKey = hash;
+  const token = ++renderToken;
+  const [, page, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
+  if (page === 'set' && arg) { setActiveTab('sets'); renderSet(decodeURIComponent(arg), token); }
+  else if (page === 'scan') { setActiveTab('scan'); renderScan(); }
+  else if (page === 'settings') { setActiveTab('settings'); renderSettings(); }
+  else { setActiveTab('sets'); renderSets(token); }
+}
+addEventListener('hashchange', route);
+
+function restoreScroll() {
+  requestAnimationFrame(() => scrollTo(0, scrollMemory[currentKey] || 0));
+}
+
+// ---------------------------------------------------------------- sets list
+async function renderSets(token) {
+  setTitle('Pokemon App');
+  view.innerHTML = `
+    <div class="toolbar"><input class="input" id="set-search" type="search" placeholder="Search sets" autocomplete="off" enterkeyhint="search"></div>
+    <div id="sets-body"><div class="spinner"></div></div>`;
+  const body = $('#sets-body');
+  const search = $('#set-search');
+  let series;
+  try {
+    series = await getSeriesIndex({ onUpdate: (fresh) => { seriesCache = fresh; if (token === renderToken) draw(); } });
+  } catch (err) {
+    if (token !== renderToken) return;
+    body.innerHTML = `<div class="empty">Couldn’t load sets. Check your connection and try again.<br><br><button class="btn" id="retry">Try again</button></div>`;
+    $('#retry').onclick = () => route();
+    return;
+  }
+  if (token !== renderToken) return;
+  seriesCache = series;
+
+  function draw() {
+    const q = search.value.trim().toLowerCase();
+    const owned = store.ownedBySet();
+    const html = [];
+    for (const s of seriesCache) {
+      const sets = q ? s.sets.filter((x) => x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) : s.sets;
+      if (!sets.length) continue;
+      html.push(`<h2 class="section-title">${esc(s.name)}</h2><div class="group">`);
+      for (const set of sets) {
+        const o = owned[set.id];
+        const have = o ? o.localIds.filter((l) => isMainSet({ localId: l }, set.official)).length : 0;
+        const of = set.official || set.total;
+        const logo = logoUrl(set.logo);
+        html.push(`
+          <a class="row" href="#/set/${encodeURIComponent(set.id)}">
+            ${logo ? `<img class="set-logo" src="${esc(logo)}" alt="" loading="lazy" crossorigin="anonymous">` : `<span class="set-logo">No logo</span>`}
+            <span class="row-main">
+              <span class="row-title">${esc(set.name)}</span>
+              <span class="mini-progress"><i style="width:${pct(have, of)}%"></i></span>
+            </span>
+            <span class="count">${have}/${of}</span>
+            ${ICON_CHEV}
+          </a>`);
+      }
+      html.push('</div>');
+    }
+    body.innerHTML = html.join('') || `<div class="empty">No sets match “${esc(q)}”.</div>`;
+  }
+  draw();
+  search.addEventListener('input', draw);
+  restoreScroll();
+}
+
+// ---------------------------------------------------------------- set page
+async function renderSet(setId, token) {
+  setTitle('Loading…', { back: true });
+  view.innerHTML = '<div class="spinner"></div>';
+  let set;
+  try {
+    set = await getSet(setId, { onUpdate: (fresh) => { if (token === renderToken) { set = fresh; drawAll(); } } });
+  } catch {
+    if (token !== renderToken) return;
+    setTitle('Set', { back: true });
+    view.innerHTML = `<div class="empty">Couldn’t load this set. If you’re offline, open it once with signal so it’s saved for later.<br><br><button class="btn" id="retry">Try again</button></div>`;
+    $('#retry').onclick = () => route();
+    return;
+  }
+  if (token !== renderToken) return;
+  setTitle(set.name, { back: true });
+
+  const state = { q: '', filter: 'all' };
+  view.innerHTML = `
+    <div class="set-hero">
+      ${set.logo ? `<img src="${esc(logoUrl(set.logo))}" alt="${esc(set.name)}" crossorigin="anonymous">` : ''}
+      <div class="stats" id="stats"></div>
+    </div>
+    <div class="toolbar">
+      <input class="input" id="card-search" type="search" placeholder="Search name or number" autocomplete="off" enterkeyhint="search">
+      <div class="segmented" role="group" aria-label="Show">
+        <button type="button" data-f="all" aria-pressed="true">All</button>
+        <button type="button" data-f="owned" aria-pressed="false">Owned</button>
+        <button type="button" data-f="missing" aria-pressed="false">Missing</button>
+      </div>
+    </div>
+    <div class="grid" id="grid"></div>`;
+
+  const grid = $('#grid');
+  $('#card-search').addEventListener('input', (e) => { state.q = e.target.value.trim().toLowerCase(); drawGrid(); });
+  for (const b of view.querySelectorAll('.segmented button')) {
+    b.addEventListener('click', () => {
+      state.filter = b.dataset.f;
+      for (const x of view.querySelectorAll('.segmented button')) x.setAttribute('aria-pressed', String(x === b));
+      drawGrid();
+    });
+  }
+  grid.addEventListener('click', (e) => {
+    const el = e.target.closest('.card');
+    if (!el) return;
+    const card = set.cards.find((c) => c.id === el.dataset.id);
+    if (card) openCardSheet(card, set);
+  });
+
+  function matches(card) {
+    const q = state.q;
+    if (q) {
+      const num = q.match(/^#?(\d+)(?:\/\d*)?$/);
+      if (num) { if (parseInt(card.localId, 10) !== parseInt(num[1], 10)) return false; }
+      else if (!card.name.toLowerCase().includes(q) && !card.localId.toLowerCase().includes(q)) return false;
+    }
+    if (state.filter === 'owned') return store.isOwned(card.id);
+    if (state.filter === 'missing') return !store.isOwned(card.id);
+    return true;
+  }
+
+  function drawStats() {
+    let main = 0, master = 0, mainTotal = 0;
+    for (const c of set.cards) {
+      const own = store.isOwned(c.id);
+      if (isMainSet(c, set.official)) { mainTotal++; if (own) main++; }
+      if (own) master++;
+    }
+    const mainOf = set.official || mainTotal;
+    $('#stats').innerHTML = `
+      <div class="stat"><div class="stat-label">Main set</div>
+        <div class="stat-value">${main}<small>/${mainOf}</small></div>
+        <div class="bar"><i style="width:${pct(main, mainOf)}%"></i></div></div>
+      <div class="stat"><div class="stat-label">Master set</div>
+        <div class="stat-value">${master}<small>/${set.cards.length}</small></div>
+        <div class="bar"><i style="width:${pct(master, set.cards.length)}%"></i></div></div>`;
+  }
+
+  function drawGrid() {
+    const parts = [];
+    let dividerShown = false;
+    for (const c of set.cards) {
+      if (!matches(c)) continue;
+      if (!dividerShown && !isMainSet(c, set.official) && set.official) {
+        dividerShown = true;
+        parts.push(`<div class="secret-divider">Above ${set.official} · master set only</div>`);
+      }
+      parts.push(cardHtml(c, set));
+    }
+    grid.innerHTML = parts.join('') || `<div class="empty" style="grid-column:1/-1">No cards match.</div>`;
+  }
+
+  function drawAll() { setTitle(set.name, { back: true }); drawStats(); drawGrid(); }
+  drawAll();
+  restoreScroll();
+
+  // Repaint only what changed when the collection is edited.
+  const unsub = store.subscribe((ids) => {
+    if (token !== renderToken) { unsub(); return; }
+    drawStats();
+    if (!ids || state.filter !== 'all') { drawGrid(); return; }
+    for (const id of ids) {
+      const el = grid.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
+      const card = set.cards.find((c) => c.id === id);
+      if (el && card) el.outerHTML = cardHtml(card, set);
+    }
+  });
+}
+
+function cardHtml(c, set) {
+  const entry = store.getEntry(c.id);
+  const qty = store.totalQty(entry);
+  const img = imageUrl(c, 'low');
+  return `
+    <button type="button" class="card ${qty ? 'owned' : 'missing'}" data-id="${esc(c.id)}" aria-label="${esc(c.name)} ${esc(displayNumber(c, set))}${qty ? `, owned ${qty}` : ', missing'}">
+      <span class="card-img">
+        ${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async" crossorigin="anonymous">` : `<span class="noimg">${esc(c.name)}</span>`}
+        ${qty ? `<span class="badge">${qty}</span>` : ''}
+        ${entry?.promo ? '<span class="tagdot">PROMO</span>' : ''}
+      </span>
+      <span class="card-meta"><b>${esc(c.localId)}</b><span>${esc(c.name)}</span></span>
+    </button>`;
+}
+
+// ---------------------------------------------------------------- card sheet
+const sheet = $('#sheet');
+const backdrop = $('#sheet-backdrop');
+backdrop.addEventListener('click', closeSheet);
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+function closeSheet() {
+  sheet.hidden = true;
+  backdrop.hidden = true;
+  sheet.innerHTML = '';
+}
+
+function etbOptions(selected) {
+  const opts = ['<option value="">Not from an ETB</option>'];
+  for (const s of seriesCache || []) {
+    opts.push(`<optgroup label="${esc(s.name)}">`);
+    for (const set of s.sets) opts.push(`<option value="${esc(set.id)}"${set.id === selected ? ' selected' : ''}>${esc(set.name)}</option>`);
+    opts.push('</optgroup>');
+  }
+  return opts.join('');
+}
+
+async function openCardSheet(card, set) {
+  if (!seriesCache) { try { seriesCache = await getSeriesIndex(); } catch { /* ETB list just stays empty */ } }
+  const draw = () => {
+    const e = store.getEntry(card.id);
+    const img = imageUrl(card, 'high');
+    sheet.innerHTML = `
+      <div class="grabber"></div>
+      <button class="sheet-close" type="button" aria-label="Close">${ICON_CLOSE}</button>
+      <div class="sheet-head">
+        <div class="sheet-img">${img ? `<img src="${esc(img)}" alt="${esc(card.name)}" crossorigin="anonymous">` : ''}</div>
+        <div>
+          <div class="sheet-title">${esc(card.name)}</div>
+          <div class="sheet-sub">${esc(displayNumber(card, set))}</div>
+          <div class="sheet-sub">${esc(set.name)}${isMainSet(card, set.official) ? '' : ' · secret'}</div>
+        </div>
+      </div>
+      <h3 class="section-title">Owned</h3>
+      <div class="group" style="padding:0 14px">
+        ${card.variants.map((v) => `
+          <div class="variant-row">
+            <span class="variant-name">${VARIANT_LABEL[v] || v}</span>
+            <div class="stepper">
+              <button type="button" data-v="${v}" data-d="-1" aria-label="Remove one ${VARIANT_LABEL[v]}">−</button>
+              <output>${e?.q?.[v] || 0}</output>
+              <button type="button" data-v="${v}" data-d="1" aria-label="Add one ${VARIANT_LABEL[v]}">+</button>
+            </div>
+          </div>`).join('')}
+      </div>
+      <h3 class="section-title">Promo</h3>
+      <div class="group" style="padding:4px 14px 12px">
+        <div class="switch-row">
+          <label for="promo">Promo card</label>
+          <input class="switch" type="checkbox" id="promo" ${e?.promo ? 'checked' : ''}>
+        </div>
+        <div ${e?.promo ? '' : 'hidden'} id="etb-wrap">
+          <label class="note" for="etb">Which ETB (set) it came from</label>
+          <select class="select" id="etb">${etbOptions(e?.etb)}</select>
+        </div>
+      </div>`;
+    sheet.querySelector('.sheet-close').onclick = closeSheet;
+    for (const b of sheet.querySelectorAll('.stepper button')) {
+      b.onclick = () => {
+        const v = b.dataset.v;
+        const cur = store.getEntry(card.id)?.q?.[v] || 0;
+        const next = cur + Number(b.dataset.d);
+        if (next < 0) return;
+        store.setQty(card, set.id, v, next);
+        b.parentElement.querySelector('output').textContent = next;
+        navigator.vibrate?.(10);
+      };
+    }
+    $('#promo', sheet).onchange = (ev) => {
+      store.setPromo(card, set.id, ev.target.checked, $('#etb', sheet).value);
+      $('#etb-wrap', sheet).hidden = !ev.target.checked;
+    };
+    $('#etb', sheet).onchange = (ev) => store.setPromo(card, set.id, true, ev.target.value);
+  };
+  draw();
+  sheet.hidden = false;
+  backdrop.hidden = false;
+}
+
+// ---------------------------------------------------------------- scan (stage 5)
+function renderScan() {
+  setTitle('Scan');
+  view.innerHTML = `<div class="empty">Scanning arrives in a later stage.<br>For now, open a set and tap a card to add it.</div>`;
+}
+
+// ---------------------------------------------------------------- settings
+function renderSettings() {
+  setTitle('Settings');
+  const col = store.getCollection();
+  const entries = Object.values(col.cards).filter((e) => store.totalQty(e) > 0);
+  const copies = entries.reduce((a, e) => a + store.totalQty(e), 0);
+  view.innerHTML = `
+    <h2 class="section-title">Collection</h2>
+    <div class="group">
+      <div class="row"><span class="row-main">Different cards</span><span class="count">${entries.length}</span></div>
+      <div class="row"><span class="row-main">Total copies</span><span class="count">${copies}</span></div>
+    </div>
+
+    <h2 class="section-title">Sync</h2>
+    <div class="group"><div class="row"><span class="row-main"><span class="row-title">GitHub sync</span><span class="row-sub">Coming in stage 4. Your collection is saved on this device for now.</span></span></div></div>
+
+    <h2 class="section-title">Backup</h2>
+    <div class="stack">
+      <button class="btn block" id="export" type="button">Export backup</button>
+      <label class="btn block" for="import-file">Import backup</label>
+      <input type="file" id="import-file" accept="application/json,.json" hidden>
+      <p class="note">Import merges with what’s here: for each card, the most recently changed version wins. Nothing is deleted.</p>
+    </div>
+
+    <h2 class="section-title">Card data</h2>
+    <div class="stack">
+      <button class="btn block" id="refresh" type="button">Refresh card data</button>
+      <p class="note">Set lists and card details come from TCGdex and are saved on this device. Refresh if a new set is missing.</p>
+    </div>
+    <p class="note" style="text-align:center;margin-top:28px">Pokemon App ${APP_VERSION}</p>`;
+
+  $('#export').onclick = () => {
+    const blob = new Blob([store.exportBackup()], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `pokemon-app-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $('#import-file').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    try {
+      const n = store.importBackup(await file.text());
+      toast(`Imported: ${n} card${n === 1 ? '' : 's'} updated`);
+      renderSettings();
+    } catch (err) {
+      toast(err.message || 'Import failed');
+    }
+  };
+  $('#refresh').onclick = async () => {
+    await kvClear();
+    seriesCache = null;
+    toast('Card data cleared. Reloading…');
+    location.hash = '#/';
+    route();
+  };
+}
+
+// ---------------------------------------------------------------- start
+updateNetStatus();
+route();
+navigator.storage?.persist?.().catch(() => {});
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  const hadController = !!navigator.serviceWorker.controller;  // false on the very first install
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      nw?.addEventListener('statechange', () => {
+        if (nw.state === 'activated' && hadController) toast('App updated. Reopen to use the new version.');
+      });
+    });
+  }).catch(() => {});
+}

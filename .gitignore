@@ -1,0 +1,9 @@
+# Never commit secrets or personal collection data to this public repo.
+.env
+*.token
+collection.json
+pokemon-app-backup-*.json
+.claude/settings.local.json
+node_modules/
+.DS_Store
+Thumbs.db
