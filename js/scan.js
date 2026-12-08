@@ -122,6 +122,98 @@ export function extractCard(src, area) {
 }
 export const cropCardFromPhoto = (img) => extractCard(img);
 
+// ------------------------------------------------------------------ live camera
+// The Scan tab looks at the camera a few times a second. Each look is cheap: find the card's edges,
+// take a tiny greyscale thumbnail (to tell whether the card is holding still) and a small colour
+// grid (to watch for foil shimmer). The slow work (OCR) only starts once a card is in frame and steady.
+const THUMB_W = 36, THUMB_H = 50;
+
+/** Mean brightness (0–1) of a rectangle of src, or null if it's mostly outside the picture. */
+function meanLuma(src, x, y, w, h) {
+  const SW = src.videoWidth || src.naturalWidth || src.width, SH = src.videoHeight || src.naturalHeight || src.height;
+  const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(SW, x + w), y1 = Math.min(SH, y + h);
+  if ((x1 - x0) * (y1 - y0) < w * h * 0.3 || x1 - x0 < 2 || y1 - y0 < 2) return null;
+  const c = cropTo(src, x0, y0, x1 - x0, y1 - y0, 6, 6);
+  const g = greyscale(ctx2d(c).getImageData(0, 0, 6, 6).data);
+  let m = 0; for (const v of g) m += v;
+  return (m / g.length + 2) / 257;
+}
+
+// Where foil shows, as fractions of the card. Holo rares shine in the artwork; reverse holos shine on
+// everything except the artwork (Sword & Shield onwards), so the attack/text area is the tell.
+// Both are inset a little so a card wobbling a few pixels doesn't change what's measured.
+const FOIL_ART = { x0: 0.14, y0: 0.15, x1: 0.86, y1: 0.46 };
+const FOIL_BODY = { x0: 0.08, y0: 0.56, x1: 0.92, y1: 0.86 };
+
+/**
+ * One cheap look at a video frame inside the guide area.
+ * Returns null when there's no card-shaped thing, else { box, thumb, sharp, foil }.
+ *  thumb: Uint8 greyscale 36×50 of the card (steadiness), sharp: edge energy (blur check),
+ *  foil: { art, body, bg } mean brightness of the artwork, the card body and the table around the card.
+ */
+export function lookAtFrame(src, area) {
+  const box = findCard(src, area);
+  if (!box) return null;
+  const t = cropTo(src, box.x, box.y, box.w, box.h, THUMB_W, THUMB_H);
+  const thumb = greyscale(ctx2d(t).getImageData(0, 0, THUMB_W, THUMB_H).data);
+  // A card has artwork and text: lots of contrast. An empty table or hand doesn't.
+  let m = 0; for (const v of thumb) m += v; m /= thumb.length;
+  let sd = 0; for (const v of thumb) sd += (v - m) ** 2; sd = Math.sqrt(sd / thumb.length);
+  if (sd < 22) return null;
+  // Sharpness on the bottom strip (where the number is), at a size where blur shows.
+  const sw = 240, sh = 40;
+  const s = cropTo(src, box.x, box.y + box.h * 0.9, box.w * 0.5, box.h * 0.1, sw, sh);
+  const sg = greyscale(ctx2d(s).getImageData(0, 0, sw, sh).data);
+  let sharp = 0;
+  for (let y = 1; y < sh - 1; y++) for (let x = 1; x < sw - 1; x++) {
+    const i = y * sw + x;
+    sharp += Math.abs(4 * sg[i] - sg[i - 1] - sg[i + 1] - sg[i - sw] - sg[i + sw]);
+  }
+  sharp /= (sw - 2) * (sh - 2);
+  const region = (r) => meanLuma(src, box.x + box.w * r.x0, box.y + box.h * r.y0, box.w * (r.x1 - r.x0), box.h * (r.y1 - r.y0));
+  // The table just outside the card's long sides: same camera exposure, no foil.
+  const gap = box.w * 0.03, bw = box.w * 0.06;
+  const sides = [
+    meanLuma(src, box.x - gap - bw, box.y + box.h * 0.15, bw, box.h * 0.7),
+    meanLuma(src, box.x + box.w + gap, box.y + box.h * 0.15, bw, box.h * 0.7),
+  ].filter((v) => v != null);
+  const foil = { art: region(FOIL_ART), body: region(FOIL_BODY), bg: sides.length ? sides.reduce((p, q) => p + q) / sides.length : null };
+  return { box, thumb, sharp, foil };
+}
+
+/** How much two thumbnails differ (mean absolute grey difference, 0–255). */
+export function thumbDiff(a, b) {
+  if (!a || !b) return 255;
+  let d = 0; for (let i = 0; i < a.length; i++) d += Math.abs(a[i] - b[i]);
+  return d / a.length;
+}
+
+/**
+ * Guesses the foil type from several frames of the same card while the phone moves slightly.
+ * Foil changes brightness as the angle changes; ink and plain card don't. Each area's brightness is
+ * measured against the table beside the card, which cancels the camera's own exposure changes, then
+ * the wobble of the card body is compared with the wobble of the artwork.
+ * Returns { guess: 'reverse'|'holo'|'normal'|null, body, art, n }. null = not enough frames.
+ */
+export function foilGuess(frames) {
+  const fs = frames.filter((f) => f && f.art != null && f.body != null);
+  if (fs.length < 4) return { guess: null, body: 0, art: 0, n: fs.length };
+  const haveBg = fs.every((f) => f.bg != null && f.bg > 0.04);
+  // Without the table in view, use the artwork and body against each other (tells foil from plain only).
+  const ref = (f) => (haveBg ? f.bg : (f.art + f.body) / 2);
+  const wobble = (vals) => {
+    const mean = vals.reduce((p, q) => p + q) / vals.length;
+    return Math.sqrt(vals.reduce((p, q) => p + (q - mean) ** 2, 0) / vals.length) / mean;
+  };
+  const body = wobble(fs.map((f) => f.body / ref(f)));
+  const art = wobble(fs.map((f) => f.art / ref(f)));
+  // Thresholds from simulated shimmer; to be tuned on real cards (the confirm sheet shows both numbers).
+  let guess = 'normal';
+  if (body > 0.03 && body > art * 1.5) guess = 'reverse';
+  else if (art > 0.03 && art > body * 1.5) guess = 'holo';
+  return { guess, body: +body.toFixed(3), art: +art.toFixed(3), n: fs.length };
+}
+
 // ------------------------------------------------------------------ OCR preprocessing
 function greyscale(data) {
   const n = data.length / 4, out = new Uint8ClampedArray(n);

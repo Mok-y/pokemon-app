@@ -35,7 +35,10 @@ a higher-res original would sharpen them.
 - `js/prices.js`: £ prices (TCGdex card detail pricing × ECB rate), cached 1 day in IndexedDB
 - `js/scan.js`: scanner engine: card edge detection + crop, OCR strips, Tesseract.js workers, number parsing,
   image signatures (dHash), set / any-set matching. Loaded on demand from the Scan tab.
-- `tests/scan-bench.js`: in-browser bench (fake phone photos from TCGdex images): `run()` = engine, `runUi()` = through the Scan screen
+- `js/etbs.js`: ETB catalogue: every English ETB (XY → Mega Evolution) by TCGdex set id, its promo card ids, and
+  subsets whose cards come in the same packs (Trainer Gallery, Shiny Vault, Classic Collection). `etbForCard()` decides the logged ETB.
+- `tests/scan-bench.js`: in-browser bench (fake phone photos from TCGdex images): `run()` = engine, `runUi()` = through
+  the Scan screen via Upload, `fakeCamera()` + `runLive()` = hover scanning with an animated fake camera (with foil shimmer)
 - `tools/make-icons.py`: builds icons (square for iOS, rounded/transparent for PC/Android, maskable) and iPhone splash screens
 
 ## Decisions
@@ -74,6 +77,26 @@ a higher-res original would sharpen them.
 - **GitHub Pages**: free plan = public repo only; no access control on the site. The app is reachable by URL,
   but the collection is only readable with the token.
 
+- **Hover scanning (v0.6.0)**
+  - No shutter needed: ~7 looks a second at the guide (`lookAtFrame`: edges + 36×50 thumbnail + contrast check, so an
+    empty table doesn't trigger). Two steady looks in a row (≈0.3 s) start a read. 1st read: only the set being opened
+    (quick). 2nd: every set. 3rd: shows whatever it found. After a card is shown it waits for a different card.
+    Shutter (read now) and Upload photo stay as backups.
+  - Set being opened: picked ("Which ETB are you opening?") or learned from the last card read (`pa.scanSet`; lock = `pa.scanLock`).
+  - ETB logged automatically (`js/etbs.js`): the card's own set's ETB; a promo → the box it ships in (if unknown and a box
+    is being opened, that box). The confirm sheet has an ETB picker to override. Switch `pa.scanLogEtb` turns logging off.
+  - The box's promo has no "123/191" to read, so after a failed in-set read the photo is compared with that ETB's promo
+    pictures (`how: 'promo'`). Some promos (e.g. mep-009) have no TCGdex image and can only be typed/picked.
+  - Foil guess (`foilGuess`): brightness of the artwork and of the attack/text area, each relative to the table beside
+    the card (cancels camera exposure), over the frames seen while hovering. Body wobbling → reverse holo, art → holo.
+    Threshold 0.03 and ratio 1.5 from simulated shimmer only (bench 24/24); the sheet shows "shine body / art" to tune
+    on real cards. Pre-selects the variant; the user can tap another. Uploaded photos get no guess.
+  - Confirm sheet also shows rarity (from the same cached TCGdex card call as the price; cache key `price2:`).
+- **ETB catalogue (researched 2026-12-08)**: Bulbapedia's Elite Trainer Box table read in a browser (it 403s fetch
+  tools); every promo id/name then checked against TCGdex. XY and most SM/SwSh main-set boxes have no promo; every
+  SV/ME box has one (Pokémon Center boxes: same number, stamped). Split boxes: sv01 014/013, sv04 065/066, sv05 097/098,
+  me01 009/010, swsh1 ETB Plus SWSH076/077. Flowing Fists (MEP 127) isn't on TCGdex yet: add it when it is.
+  Full report (not committed): `reports/Pokémon ETB promo cards.md`.
 - **Scanning (v0.5.0)**
   - Tesseract.js 7.0.0 from jsDelivr (pinned; the service worker caches it and its language data cache-first).
   - Card found by its edges inside the guide frame (or whole uploaded photo), normalised to 630×880.
@@ -109,6 +132,10 @@ a higher-res original would sharpen them.
       card guide, photo upload, confirm sheet (picture, number, set, £ price, variant, Add), Undo toast,
       "Not this card?" look-alikes, type-in number, search other sets.
 
+- [x] v0.6.0: hover scanning (no shutter), automatic ETB from the catalogue, box promo by picture, reverse holo /
+      holo guess from foil shimmer, rarity on the confirm sheet.
+
 ## Next steps
-1. User tests scanning with real cards on the iPhone; tune regions/thresholds from what fails.
+1. User tests hover scanning with real cards on the iPhone: tune steadiness/contrast thresholds, and the foil thresholds
+   from the "shine" numbers on the sheet (normal vs reverse holo cards).
 2. Confirm sync from the user's devices (no device commits in pokemon-app-data seen yet).

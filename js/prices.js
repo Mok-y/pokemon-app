@@ -56,7 +56,7 @@ async function loadRaw(cardId) {
   const res = await fetch(`${API}/cards/${encodeURIComponent(cardId)}`);
   if (!res.ok) throw new Error(`price ${res.status}`);
   const card = await res.json();
-  return { cardmarket: card.pricing?.cardmarket || null, tcgplayer: card.pricing?.tcgplayer || null };
+  return { cardmarket: card.pricing?.cardmarket || null, tcgplayer: card.pricing?.tcgplayer || null, rarity: card.rarity || null };
 }
 
 const inflight = new Map();
@@ -64,7 +64,7 @@ const inflight = new Map();
 export function getRawPrices(cardId) {
   if (inflight.has(cardId)) return inflight.get(cardId);
   const p = (async () => {
-    const key = `price:${cardId}`;
+    const key = `price2:${cardId}`;  // v2 adds rarity
     const hit = await kvGet(key).catch(() => undefined);
     if (hit && Date.now() - hit.fetchedAt < DAY) return hit.data;
     try {
@@ -98,7 +98,9 @@ export async function getPrice(cardId, variant = 'normal') {
   memo.set(`${cardId}|${variant}`, out);
   return out;
 }
-export const peekPrice = (cardId, variant = 'normal') => memo.get(`${cardId}|${variant}`);
+/** The card's printed rarity ("Common", "Double Rare", "Special Illustration Rare"…), from the same cached call. */
+export const getRarity = async (cardId) => (await getRawPrices(cardId)).rarity || null;
+export const peekPrice =(cardId, variant = 'normal') => memo.get(`${cardId}|${variant}`);
 
 /** The variant to price a card by when no variant is chosen (its first/standard printing). */
 export const defaultVariant = (card) => card.variants?.[0] || 'normal';

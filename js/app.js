@@ -1,11 +1,11 @@
 import { getSeriesIndex, getSet, imageUrl, logoUrl, isMainSet, displayNumber, VARIANT_LABEL } from './tcgdex.js';
 import * as store from './store.js';
 import { kvClear } from './db.js';
-import { getPrice, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
+import { getPrice, getRarity, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
 import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.6.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -544,22 +544,24 @@ async function fillSheetPrices(card) {
 }
 
 // ---------------------------------------------------------------- scan
-// ETB mode: pick the set once, then scan card after card. The number is read from the bottom corner
-// and matched within that set; image matching backs it up. Every card added is logged to that set's ETB.
-// Any set: reads number/total (and set code when it can) and suggests matching cards from any set.
+// Hover to scan: the camera is watched a few times a second. When a card sits steady in the frame it is
+// read automatically (no button). The set you're opening is learned from the first card and used to read
+// the next ones quickly; you can also lock it. Each card is logged to the ETB it came from (its own set's
+// ETB, or for a promo the box it ships in, from js/etbs.js), and the foil shimmer seen while you hover
+// pre-selects reverse holo / holo.
 let camStream = null;
 function stopCamera() {
   if (camStream) { for (const t of camStream.getTracks()) t.stop(); camStream = null; }
 }
 const isPromoSet = (set) => /promo/i.test(set.name);
+const setName = (id) => seriesCache?.flatMap((s) => s.sets).find((s) => s.id === id)?.name || id;
 
 async function renderScan(token) {
   setTitle('Scan');
   const prefs = {
-    mode: localStorage.getItem('pa.scanMode') || 'etb',
-    set: localStorage.getItem('pa.scanSet') || '',
+    lock: localStorage.getItem('pa.scanLock') || '',     // '' = detect the set automatically
+    set: localStorage.getItem('pa.scanSet') || '',       // the set being opened (picked or learned)
     logEtb: localStorage.getItem('pa.scanLogEtb') !== '0',
-    anyEtb: localStorage.getItem('pa.scanAnyEtb') || '',
   };
   view.innerHTML = '<div class="spinner"></div>';
   try { seriesCache ||= await getSeriesIndex(); } catch {
@@ -567,77 +569,72 @@ async function renderScan(token) {
     return;
   }
   if (token !== renderToken) return;
-  const firstSet = seriesCache[0]?.sets[0]?.id;
-  if (!prefs.set) prefs.set = firstSet;
+  const etbData = await import('./etbs.js');
   scanEngine().then((s) => s.warmUpOcr());
 
   view.innerHTML = `
     <div class="toolbar">
-      <div class="segmented" id="scan-mode" role="group" aria-label="Scan mode">
-        <button type="button" data-v="etb">ETB mode</button>
-        <button type="button" data-v="any">Any set</button>
-      </div>
-      <div id="scan-opts"></div>
+      <label class="note" for="scan-set">Which ETB are you opening?</label>
+      <select class="select" id="scan-set" style="background:var(--surface)">
+        <option value="">Work it out from the cards</option>
+        ${etbOptions(prefs.lock).replace('<option value="">Not from an ETB</option>', '')}
+      </select>
+      <div class="switch-row"><label for="scan-log">Log which ETB each card came from</label><input class="switch" type="checkbox" id="scan-log" ${prefs.logEtb ? 'checked' : ''}></div>
     </div>
     <div class="cam" id="cam">
       <video id="cam-video" playsinline muted autoplay></video>
       <div class="cam-guide" id="cam-guide"><span class="cam-corner"></span></div>
       <div class="cam-msg" id="cam-msg">Starting camera…</div>
-      <div class="cam-busy" id="cam-busy" hidden><div class="spinner"></div><span id="cam-busy-text">Reading card…</span></div>
+      <div class="cam-status" id="cam-status" hidden></div>
     </div>
     <div class="scan-actions">
       <label class="btn" for="scan-file">Upload photo</label>
       <input type="file" id="scan-file" accept="image/*" hidden>
-      <button class="shutter" id="shutter" type="button" aria-label="Scan card"></button>
+      <button class="shutter" id="shutter" type="button" aria-label="Read the card now"></button>
       <span class="scan-prep" id="scan-prep"></span>
     </div>
-    <p class="note" style="text-align:center">Fill the frame with the card, flat and in good light, number in the bottom-left corner.</p>`;
+    <p class="note" style="text-align:center">Just hold the card in the frame: it reads it by itself. Tilt it slightly so the foil catches the light.</p>`;
 
   const state = { set: null, sigs: null, sigsPromise: null };
-  const optsBox = $('#scan-opts');
+  const status = (text) => { const el = $('#cam-status'); if (!el) return; el.hidden = !text; el.textContent = text || ''; };
 
-  function drawOpts() {
-    for (const b of $('#scan-mode').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === prefs.mode));
-    if (prefs.mode === 'etb') {
-      optsBox.innerHTML = `
-        <label class="note" for="scan-set">Which set (ETB) are you opening?</label>
-        <select class="select" id="scan-set" style="background:var(--surface)">${etbOptions(prefs.set).replace('<option value="">Not from an ETB</option>', '')}</select>
-        <div class="switch-row"><label for="scan-log">Log cards as from this ETB</label><input class="switch" type="checkbox" id="scan-log" ${prefs.logEtb ? 'checked' : ''}></div>`;
-      $('#scan-set').onchange = (e) => { prefs.set = e.target.value; localStorage.setItem('pa.scanSet', prefs.set); loadSet(); };
-      $('#scan-log').onchange = (e) => { prefs.logEtb = e.target.checked; localStorage.setItem('pa.scanLogEtb', prefs.logEtb ? '1' : '0'); };
-      loadSet();
-    } else {
-      optsBox.innerHTML = `
-        <label class="note" for="scan-etb">Log cards as from an ETB? (optional)</label>
-        <select class="select" id="scan-etb" style="background:var(--surface)">${etbOptions(prefs.anyEtb)}</select>`;
-      $('#scan-etb').onchange = (e) => { prefs.anyEtb = e.target.value; localStorage.setItem('pa.scanAnyEtb', prefs.anyEtb); };
-      $('#scan-prep').textContent = 'Best for Scarlet & Violet onwards';
-    }
-  }
-  $('#scan-mode').onclick = (e) => {
-    const b = e.target.closest('button'); if (!b) return;
-    prefs.mode = b.dataset.v; localStorage.setItem('pa.scanMode', prefs.mode); drawOpts();
+  $('#scan-set').onchange = (e) => {
+    prefs.lock = e.target.value; localStorage.setItem('pa.scanLock', prefs.lock);
+    if (prefs.lock) { prefs.set = prefs.lock; localStorage.setItem('pa.scanSet', prefs.set); }
+    loadSet();
   };
+  $('#scan-log').onchange = (e) => { prefs.logEtb = e.target.checked; localStorage.setItem('pa.scanLogEtb', prefs.logEtb ? '1' : '0'); };
 
-  // ETB mode: load the set and prepare image matching in the background.
+  /** The set being opened: picked, or learned from the last card read. Used to read numbers fast. */
+  function learnSet(set) {
+    const id = etbData.etbSetOf(set.id) || set.id;  // a Trainer Gallery card means its main set
+    if (prefs.lock || isPromoSet(set) || id === prefs.set) return;
+    prefs.set = id; localStorage.setItem('pa.scanSet', id);
+    loadSet();
+  }
+
+  // Load the set and prepare its image matching in the background.
   async function loadSet() {
-    const id = prefs.set;
-    state.set = null; state.sigs = null;
+    const id = prefs.lock || prefs.set;
+    state.set = null; state.sigs = null; state.sigsPromise = null;
+    if (!id) { $('#scan-prep').textContent = 'Ready'; return; }
     $('#scan-prep').textContent = 'Loading set…';
     try {
       const set = await getSet(id);
-      if (token !== renderToken || prefs.set !== id) return;
+      if (token !== renderToken || (prefs.lock || prefs.set) !== id) return;
       state.set = set;
       const scan = await scanEngine();
       state.sigsPromise = scan.setSignatures(set, (done, total) => {
-        if (token === renderToken && prefs.set === id) $('#scan-prep').textContent = done < total ? `Preparing image matching ${done}/${total}` : 'Ready';
-      }).then((s) => { if (prefs.set === id) state.sigs = s; return s; });
+        if (token === renderToken && (prefs.lock || prefs.set) === id) {
+          $('#scan-prep').textContent = done < total ? `Getting ${set.name} ready ${done}/${total}` : `Opening: ${set.name}`;
+        }
+      }).then((s) => { if ((prefs.lock || prefs.set) === id) state.sigs = s; return s; });
     } catch {
       if (token === renderToken) $('#scan-prep').textContent = 'Couldn’t load the set. Check your connection.';
     }
   }
 
-  // Camera
+  // ---- camera
   const video = $('#cam-video');
   const msg = $('#cam-msg');
   async function startCamera() {
@@ -653,6 +650,11 @@ async function renderScan(token) {
       video.srcObject = stream;
       await video.play().catch(() => {});
       msg.textContent = '';
+      // Ask for continuous focus where the browser allows it (close-up cards).
+      const track = stream.getVideoTracks()[0];
+      const caps = track.getCapabilities?.() || {};
+      if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      live.start();
     } catch (err) {
       msg.textContent = err?.name === 'NotAllowedError'
         ? 'Camera access was blocked. Allow it in Settings › Safari › Camera (or your browser’s site settings), or use Upload photo.'
@@ -673,52 +675,123 @@ async function renderScan(token) {
     return { x, y, w, h };
   }
 
+  // ---- live hover scanning
+  // Every ~140 ms: is there a card, is it the same card as last look, is it holding still?
+  // Two steady looks in a row (≈ 0.3 s) start a read. Foil shimmer is collected the whole time
+  // the same card is in view, including while it's being read.
+  const live = {
+    timer: null, prev: null, steady: 0, gone: 0,
+    cardThumb: null,      // first thumbnail of the card currently in view
+    foil: [],             // foil grids of that card
+    attempts: 0,          // failed reads of that card
+    doneThumb: null,      // card already shown: wait for a different one
+    start() { if (!this.timer) this.tick(); },
+    stop() { clearTimeout(this.timer); this.timer = null; },
+    async tick() {
+      this.timer = setTimeout(() => this.tick(), 140);
+      if (token !== renderToken || !camStream) { this.stop(); return; }
+      if (document.hidden || !video.videoWidth || !sheet.hidden) return;
+      const scan = scanModule && await scanModule;
+      if (!scan) { scanEngine(); return; }
+      const look = scan.lookAtFrame(video, guideArea());
+      if (!look) {
+        if (++this.gone >= 3) { this.prev = null; this.steady = 0; this.cardThumb = null; this.foil = []; this.attempts = 0; this.doneThumb = null; }
+        if (!busy) status('Hold a card in the frame');
+        return;
+      }
+      this.gone = 0;
+      // Same card as before? Otherwise start again.
+      if (!this.cardThumb || scan.thumbDiff(look.thumb, this.cardThumb) > 38) { this.cardThumb = look.thumb; this.foil = []; this.attempts = 0; }
+      this.foil.push(look.foil); if (this.foil.length > 24) this.foil.shift();
+      const still = scan.thumbDiff(look.thumb, this.prev) < 14;
+      this.prev = look.thumb;
+      this.steady = still ? this.steady + 1 : 0;
+      if (busy) return;
+      if (this.doneThumb && scan.thumbDiff(look.thumb, this.doneThumb) < 30) { status('Next card'); return; }
+      this.doneThumb = null;
+      if (this.steady < 2) { status('Hold still…'); return; }
+      this.steady = 0;
+      // 1st look: only the set being opened (quick). 2nd: every set too. 3rd: show whatever it found.
+      const res = await processCard((s) => s.extractCard(video, guideArea()), { live: true, quick: this.attempts === 0, final: this.attempts >= 2 });
+      if (res === 'shown') { this.doneThumb = this.cardThumb; this.attempts = 0; }
+      else if (res === 'missed') { this.attempts++; status('Couldn’t read it yet: hold steady, avoid glare'); }
+    },
+  };
+
   let busy = false;
-  async function processCard(getCanvas) {
-    if (busy) return;
+  /** Reads a card. Returns 'shown' (sheet opened), 'missed' (live read found nothing sure) or 'error'. */
+  async function processCard(getCanvas, { live: isLive = false, quick = false, final = true } = {}) {
+    if (busy) return 'error';
     busy = true;
-    const busyEl = $('#cam-busy');
-    busyEl.hidden = false;
-    $('#cam-busy-text').textContent = 'Reading card…';
+    status('Reading…');
     try {
       const scan = await scanEngine();
       const cardCanvas = getCanvas(scan);
-      const result = prefs.mode === 'etb' ? await identifyInSet(scan, cardCanvas) : await identifyAnySet(scan, cardCanvas);
-      if (token !== renderToken) return;
+      const result = await identify(scan, cardCanvas, quick);
+      if (token !== renderToken) return 'error';
+      if (isLive && !result.main && !final) return 'missed';
+      navigator.vibrate?.(25);
+      result.foil = isLive || live.foil.length >= 4 ? scan.foilGuess(live.foil) : null;
       openScanResult(result, cardCanvas);
+      return 'shown';
     } catch (err) {
-      toast(err.message || 'Couldn’t read that card. Try again.');
+      if (!isLive) toast(err.message || 'Couldn’t read that card. Try again.');
+      return 'missed';
     } finally {
       busy = false;
-      busyEl.hidden = true;
+      status('');
     }
   }
 
-  async function identifyInSet(scan, cardCanvas) {
-    let set = state.set;
-    if (!set) { await loadSet(); set = state.set; }
-    if (!set) throw new Error('Pick a set first.');
+  /** In the set being opened first (fast), then every set. */
+  async function identify(scan, cardCanvas, quick) {
+    if (!state.set && (prefs.lock || prefs.set)) await loadSet();
+    const r = state.set ? await identifyInSet(scan, cardCanvas, state.set, quick) : await identifyAnySet(scan, cardCanvas);
+    if (r.main) learnSet(r.main.set);
+    return r;
+  }
+
+  async function identifyInSet(scan, cardCanvas, set, quick = false) {
     const photoSig = scan.signature(cardCanvas);
     const sigs = state.sigs || await Promise.race([state.sigsPromise, new Promise((r) => setTimeout(() => r(null), 4000))]);
     const ranked = sigs ? scan.rankByImage(photoSig, sigs, set.cards) : [];
     const ocr = await withTimeout(scan.readNumber(cardCanvas, { accept: (s) => !!scan.matchInSet(set, [s]) }), 12000, { candidates: [] });
     const hit = scan.matchInSet(set, ocr.candidates);
     const options = ranked.slice(0, 6).map((r) => ({ card: r.card, set }));
+    // A misread digit (55 for 57) lands on a real card that looks nothing like the photo: the right card
+    // scores 16–36 even on dark photos, a misread neighbour 48+. Then the number isn't trusted.
+    const hitScore = hit && sigs?.[hit.card.id] ? scan.distance(photoSig, sigs[hit.card.id]) : null;
+    if (hit && hitScore != null && hitScore > 46) {
+      const alts = ranked.filter((r) => r.score < LOOKS_SAME + 6 && r.card.id !== hit.card.id).slice(0, 3).map((r) => ({ card: r.card, set }));
+      return { main: null, how: 'several', options: [...alts, { card: hit.card, set }], set, photoSig };
+    }
     if (hit) {
       return { main: { card: hit.card, set }, how: 'number', options: options.filter((o) => o.card.id !== hit.card.id).slice(0, 3), set, photoSig };
     }
-    // Read a number that isn't in this set (e.g. the ETB's promo, or a card from another pack): look in every set.
-    {
-      $('#cam-busy-text').textContent = 'Not in this set? Checking others…';
-      const full = await withTimeout(scan.readNumber(cardCanvas, { mode: 'full' }), 15000, { candidates: [], code: null });
-      const found = full.candidates.length ? await scan.matchAnySet(full).catch(() => []) : [];
-      const best = found.length ? await scan.rankOptions(photoSig, found) : [];
-      // OCR can misread, so a card from another set is only offered if the picture agrees too.
-      const looksRight = plausibleOnly(best);
-      if (looksRight.length) {
-        return { main: confident(looksRight), how: 'several', options: looksRight.slice(0, 6), set, photoSig };
-      }
+    // Number unreadable: a very clear picture match in this set is good enough.
+    const clear = ranked[0] && ranked[0].score < 20 && (!ranked[1] || ranked[0].score < ranked[1].score * 0.7);
+    if (clear) return { main: { card: ranked[0].card, set }, how: 'image', options: options.slice(1, 4), set, photoSig };
+    // The box's own promo has no "123/191" to read: compare the picture with the promo(s) this ETB ships with.
+    const promoIds = etbData.ETBS.find((e) => e.set === set.id)?.promos || [];
+    if (promoIds.length) {
+      try {
+        const promoSet = await getSet(promoIds[0].split('-')[0]);
+        const opts = promoIds.map((id) => promoSet.cards.find((c) => c.id === id)).filter(Boolean).map((card) => ({ card, set: promoSet, exact: false }));
+        const [best] = await scan.rankOptions(photoSig, opts);
+        if (best && best.score < LOOKS_SAME - 4 && (!ranked[0] || best.score < ranked[0].score)) {
+          return { main: best, how: 'promo', options: options.slice(0, 3), set, photoSig };
+        }
+      } catch { /* offline: carry on */ }
     }
+    if (quick) return { main: null, how: 'none', options: [], set, photoSig };
+    // A number that isn't in this set (the box's promo, or a card from another set): look in every set.
+    status('Checking other sets…');
+    const full = await withTimeout(scan.readNumber(cardCanvas, { mode: 'full' }), 15000, { candidates: [], code: null });
+    const found = full.candidates.length ? await scan.matchAnySet(full).catch(() => []) : [];
+    const best = found.length ? await scan.rankOptions(photoSig, found) : [];
+    // OCR can misread, so a card from another set is only offered if the picture agrees too.
+    const looksRight = plausibleOnly(best);
+    if (looksRight.length) return { main: confident(looksRight), how: 'several', options: looksRight.slice(0, 6), set, photoSig };
     const lookAlikes = ranked.filter((r) => r.score < LOOKS_SAME + 6).slice(0, 3).map((r) => ({ card: r.card, set }));
     return { main: null, how: lookAlikes.length ? 'image' : 'none', options: lookAlikes, set, photoSig };
   }
@@ -737,19 +810,19 @@ async function renderScan(token) {
   async function identifyAnySet(scan, cardCanvas) {
     const photoSig = scan.signature(cardCanvas);
     const ocr = await withTimeout(scan.readNumber(cardCanvas, { mode: 'full' }), 15000, { candidates: [], code: null });
-    $('#cam-busy-text').textContent = 'Finding the set…';
+    status('Finding the set…');
     const found = await scan.matchAnySet(ocr);
     const ranked = found.length ? await scan.rankOptions(photoSig, found) : [];
     const main = confident(ranked);
     const plausible = plausibleOnly(ranked);
-    if (main) return { main, how: 'number', options: plausible.slice(0, 6), photoSig };
+    if (main) return { main, how: 'number', options: plausible.filter((o) => o !== main).slice(0, 6), photoSig };
     return { main: null, how: plausible.length ? 'several' : 'none', options: plausible.slice(0, 6), photoSig };
   }
 
   $('#shutter').onclick = () => {
     if (!video.videoWidth) { toast('Camera isn’t ready. Use Upload photo.'); return; }
     navigator.vibrate?.(15);
-    processCard((scan) => scan.extractCard(video, guideArea()));
+    processCard((scan) => scan.extractCard(video, guideArea()), { live: false });
   };
   $('#scan-file').onchange = async (ev) => {
     const file = ev.target.files[0];
@@ -758,25 +831,47 @@ async function renderScan(token) {
     const img = new Image();
     img.src = URL.createObjectURL(file);
     try { await img.decode(); } catch { toast('Couldn’t open that photo.'); return; }
-    processCard((scan) => scan.extractCard(img));
+    live.foil = [];  // a still photo has no shimmer to go on
+    processCard((scan) => scan.extractCard(img), { live: false });
   };
 
-  drawOpts();
+  loadSet();
   startCamera();
 
   // ---- result sheet
   function openScanResult(result, cardCanvas) {
     let current = result.main;
     let variant = null;
-    const etbFor = () => (prefs.mode === 'etb' ? (prefs.logEtb ? prefs.set : null) : (prefs.anyEtb || null));
+    let etbChoice;  // undefined = automatic; '' = not from an ETB; set id = chosen by hand
+    const autoEtb = (card, set) => {
+      if (!prefs.logEtb) return null;
+      if (prefs.lock) {
+        const promoHere = isPromoSet(set) && (etbData.etbsForPromo(card.id).includes(prefs.lock) || !etbData.etbsForPromo(card.id).length);
+        return etbData.etbSetOf(set.id) === prefs.lock || set.id === prefs.lock || promoHere ? prefs.lock : null;
+      }
+      return etbData.etbForCard(card, set, prefs.set, isPromoSet(set));
+    };
+    const etbFor = () => (etbChoice !== undefined ? etbChoice || null : current ? autoEtb(current.card, current.set) : null);
+    // Pre-select the finish from the foil shimmer seen while hovering.
+    const foilVariant = (card) => {
+      const g = result.foil?.guess;
+      if (g === 'reverse' && card.variants.includes('reverse')) return 'reverse';
+      if (g === 'holo' && card.variants.includes('holo')) return 'holo';
+      if (g === 'normal' && card.variants.includes('normal')) return 'normal';
+      return null;
+    };
     const draw = () => {
       if (!current) { drawPicker(); return; }
       const { card, set } = current;
-      variant = variant && card.variants.includes(variant) ? variant : card.variants[0];
+      const guessed = foilVariant(card);
+      variant = variant && card.variants.includes(variant) ? variant : guessed || card.variants[0];
       const owned = store.totalQty(store.getEntry(card.id));
       const etb = etbFor();
-      const etbName = etb ? (seriesCache.flatMap((s) => s.sets).find((s) => s.id === etb)?.name || etb) : '';
       const others = result.options.filter((o) => o.card.id !== card.id).slice(0, 3);
+      const f = result.foil;
+      const foilNote = f && f.guess && card.variants.length > 1
+        ? `Shine looks ${f.guess === 'reverse' ? 'like a reverse holo' : f.guess === 'holo' ? 'like a holo' : 'plain (not foil)'} · tap to change`
+        : '';
       sheet.innerHTML = `
         <div class="grabber"></div>
         <button class="sheet-close" type="button" aria-label="Close">${ICON_CLOSE}</button>
@@ -784,25 +879,29 @@ async function renderScan(token) {
         <div style="text-align:center;margin-top:12px">
           <div class="sheet-title">${esc(card.name)}</div>
           <div class="sheet-sub">${esc(displayNumber(card, set))} · ${esc(set.name)}</div>
+          <div class="sheet-sub" id="scan-rarity"></div>
           <div class="scan-price" id="scan-price">…</div>
-          <div class="sheet-sub">${owned ? `You have ${owned}` : 'New for your collection'}${result.how === 'image' ? ' · matched by picture' : ''}${prefs.mode === 'etb' && set.id !== prefs.set ? ' · not from the set you’re opening' : ''}</div>
+          <div class="sheet-sub">${owned ? `You have ${owned}` : 'New for your collection'}${result.how === 'image' ? ' · matched by picture' : result.how === 'promo' && current === result.main ? ' · this box’s promo' : ''}</div>
         </div>
         ${card.variants.length > 1 ? `
           <div class="segmented" id="scan-variant" style="margin-top:14px">
             ${card.variants.map((v) => `<button type="button" data-v="${v}" aria-pressed="${v === variant}">${VARIANT_LABEL[v] || v}</button>`).join('')}
-          </div>` : `<p class="note" style="text-align:center">${VARIANT_LABEL[variant] || variant}</p>`}
+          </div>${foilNote ? `<p class="note" style="text-align:center;margin-top:6px">${foilNote}</p>` : ''}` : `<p class="note" style="text-align:center">${VARIANT_LABEL[variant] || variant}</p>`}
         <button class="btn primary block" id="scan-add" type="button" style="margin-top:14px;min-height:56px;font-size:17px">Add to collection</button>
-        ${etb ? `<p class="note" style="text-align:center">Logged as from the ${esc(etbName)} ETB${isPromoSet(set) ? ' · tagged promo' : ''}</p>` : isPromoSet(set) ? '<p class="note" style="text-align:center">Tagged as a promo</p>' : ''}
+        <label class="note" for="scan-etb-pick" style="display:block;text-align:center;margin-top:10px">${etb ? 'From ETB' : 'ETB'}${isPromoSet(set) ? ' · tagged promo' : ''}</label>
+        <select class="select" id="scan-etb-pick" style="background:var(--surface-2)">${etbOptions(etb || '')}</select>
         ${others.length ? `<h3 class="section-title">Not this card?</h3><div class="scan-alts">${others.map(altHtml).join('')}</div>` : ''}
-        <button class="btn block" id="scan-other" type="button" style="margin-top:10px">${prefs.mode === 'etb' ? 'Not in this set? Search any set' : 'Type the number instead'}</button>`;
+        <button class="btn block" id="scan-other" type="button" style="margin-top:10px">${result.set ? 'Not in this set? Search any set' : 'Type the number instead'}</button>
+        ${f ? `<p class="note" style="text-align:center;opacity:.6">shine ${f.body} / ${f.art} · ${f.n} frames</p>` : ''}`;
       wire();
       loadPrice(card);
+      loadRarity(card);
     };
     const altHtml = (o) => `
       <button type="button" class="scan-alt" data-id="${esc(o.card.id)}">
         <span class="thumb" style="width:64px">${imageUrl(o.card, 'low') ? `<img src="${esc(imageUrl(o.card, 'low'))}" alt="" crossorigin="anonymous">` : ''}</span>
         <span class="scan-alt-name">${esc(o.card.name)}</span>
-        <span class="scan-alt-sub">${esc(displayNumber(o.card, o.set))}${prefs.mode === 'any' ? ` · ${esc(o.set.name)}` : ''}</span>
+        <span class="scan-alt-sub">${esc(displayNumber(o.card, o.set))} · ${esc(o.set.name)}</span>
       </button>`;
     const drawPicker = () => {
       const intro = result.how === 'image' ? 'Couldn’t read the number. Closest matches by picture:'
@@ -815,10 +914,10 @@ async function renderScan(token) {
         ${result.options.length ? `<div class="scan-alts">${result.options.map(altHtml).join('')}</div>` : ''}
         <h3 class="section-title">Or type the number</h3>
         <div class="toolbar-row">
-          <input class="input" id="scan-num" inputmode="numeric" placeholder="${prefs.mode === 'etb' ? 'e.g. 123' : 'e.g. 123/198'}" style="background:var(--surface-2)">
+          <input class="input" id="scan-num" inputmode="numeric" placeholder="${result.set ? 'e.g. 123' : 'e.g. 123/198'}" style="background:var(--surface-2)">
           <button class="btn primary" id="scan-find" type="button">Find</button>
         </div>
-        ${prefs.mode === 'etb' ? '<button class="btn block" id="scan-other" type="button" style="margin-top:10px">Not in this set? Search any set</button>' : ''}
+        ${result.set ? '<button class="btn block" id="scan-other" type="button" style="margin-top:10px">Not in this set? Search any set</button>' : ''}
         <p class="note">Tip: hold the card flat, fill the frame and avoid glare on the number.</p>`;
       wire();
       $('#scan-find', sheet).onclick = findTyped;
@@ -827,7 +926,7 @@ async function renderScan(token) {
     async function findTyped() {
       const val = $('#scan-num', sheet).value.trim();
       const scan = await scanEngine();
-      if (prefs.mode === 'etb' && result.set) {
+      if (result.set && !val.includes('/')) {
         const n = parseInt(val, 10);
         const card = result.set.cards.find((c) => parseInt(c.localId, 10) === n || c.localId.toLowerCase() === val.toLowerCase());
         if (card) { current = { card, set: result.set }; draw(); } else toast(`No ${val} in ${result.set.name}`);
@@ -842,29 +941,36 @@ async function renderScan(token) {
     function wire() {
       sheet.querySelector('.sheet-close').onclick = closeSheet;
       for (const b of sheet.querySelectorAll('.scan-alt')) {
-        b.onclick = () => { const o = result.options.find((x) => x.card.id === b.dataset.id); if (o) { current = o; variant = null; draw(); } };
+        b.onclick = () => { const o = result.options.find((x) => x.card.id === b.dataset.id); if (o) { current = o; variant = null; etbChoice = undefined; draw(); } };
       }
       const vs = $('#scan-variant', sheet);
       if (vs) vs.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; variant = b.dataset.v; for (const x of vs.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b)); loadPrice(current.card); };
+      const pick = $('#scan-etb-pick', sheet);
+      if (pick) pick.onchange = (e) => { etbChoice = e.target.value; };
       const add = $('#scan-add', sheet);
       if (add) add.onclick = () => {
         const { card, set } = current;
         const v = variant;
-        store.addScanned(card, set.id, v, { etb: etbFor(), promo: isPromoSet(set) });
+        const etb = etbFor();
+        store.addScanned(card, set.id, v, { etb, promo: isPromoSet(set) });
+        learnSet(set);
         navigator.vibrate?.(20);
         closeSheet();
-        toast(`Added ${card.name} ${displayNumber(card, set)}${v !== 'normal' ? ` (${VARIANT_LABEL[v]})` : ''}`, { label: 'Undo', run: () => { store.removeOne(card, set.id, v); toast('Removed'); } });
+        toast(`Added ${card.name} ${displayNumber(card, set)}${v !== 'normal' ? ` (${VARIANT_LABEL[v]})` : ''}${etb ? ` · ${setName(etb)} ETB` : ''}`,
+          { label: 'Undo', run: () => { store.removeOne(card, set.id, v); toast('Removed'); } });
       };
       const other = $('#scan-other', sheet);
       if (other) other.onclick = async () => {
-        if (prefs.mode === 'etb' && other.textContent.includes('any set')) {
+        if (result.set && other.textContent.includes('any set')) {
           other.disabled = true; other.textContent = 'Searching all sets…';
           const scan = await scanEngine();
           try {
             const any = await identifyAnySet(scan, cardCanvas);
             result.options = any.main ? [any.main, ...any.options] : any.options;
             result.how = any.main ? 'several' : any.how;
+            result.set = null;
             current = any.main || null;
+            etbChoice = undefined;
             if (!result.options.length) toast('Couldn’t find it in any set. Try a clearer photo or type the number.');
             draw();
           } catch { toast('Couldn’t search other sets.'); other.disabled = false; }
@@ -879,6 +985,10 @@ async function renderScan(token) {
         const p = await getPrice(card.id, variant);
         if ($('#scan-price', sheet) === el) el.textContent = p.gbp != null ? `≈ ${formatGBP(p.gbp)}` : 'No price';
       } catch { el.textContent = 'Price unavailable offline'; }
+    }
+    async function loadRarity(card) {
+      const el = $('#scan-rarity', sheet);
+      try { const r = await getRarity(card.id); if (r && $('#scan-rarity', sheet) === el) el.textContent = r; } catch { /* offline */ }
     }
     draw();
     sheet.dataset.card = 'scan';
