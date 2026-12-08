@@ -63,12 +63,47 @@ export function setQty(card, setId, variant, qty) {
   save([card.id]);
 }
 
-export function setPromo(card, setId, promo, etb) {
+/** Tag (or untag) a card as a promo. Leaves the ETB it came from alone. */
+export function setPromo(card, setId, promo) {
   const e = ensure(card, setId);
   const now = Date.now();
   e.promo = !!promo;
-  e.etb = promo ? (etb || null) : null;
   e.pt = now;
+  e.t = now;
+  save([card.id]);
+}
+
+/** Record which set's Elite Trainer Box the card came from (null = not from an ETB). */
+export function setEtb(card, setId, etbSetId) {
+  const e = ensure(card, setId);
+  const now = Date.now();
+  e.etb = etbSetId || null;
+  e.pt = now;
+  e.t = now;
+  save([card.id]);
+}
+
+/** Scanner: add one copy of a variant and, optionally, log the ETB and promo tag in one change. */
+export function addScanned(card, setId, variant, { etb = null, promo = false } = {}) {
+  const e = ensure(card, setId);
+  const now = Date.now();
+  e.q[variant] = Math.min(999, (e.q[variant] || 0) + 1);
+  e.qt[variant] = now;
+  if (etb || promo) {
+    if (etb) e.etb = etb;
+    if (promo) e.promo = true;
+    e.pt = now;
+  }
+  e.t = now;
+  save([card.id]);
+}
+
+/** Scanner undo: remove one copy again. */
+export function removeOne(card, setId, variant) {
+  const e = ensure(card, setId);
+  const now = Date.now();
+  e.q[variant] = Math.max(0, (e.q[variant] || 0) - 1);
+  e.qt[variant] = now;
   e.t = now;
   save([card.id]);
 }

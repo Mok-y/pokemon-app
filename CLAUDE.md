@@ -33,6 +33,9 @@ a higher-res original would sharpen them.
 - `js/sync.js`: sync controller: token in localStorage `pa.ghToken`, when to sync, status
 - `tests/sync.test.mjs`: `node --test tests/` runs merge/sync tests against a fake GitHub (14 tests)
 - `js/prices.js`: £ prices (TCGdex card detail pricing × ECB rate), cached 1 day in IndexedDB
+- `js/scan.js`: scanner engine: card edge detection + crop, OCR strips, Tesseract.js workers, number parsing,
+  image signatures (dHash), set / any-set matching. Loaded on demand from the Scan tab.
+- `tests/scan-bench.js`: in-browser bench (fake phone photos from TCGdex images): `run()` = engine, `runUi()` = through the Scan screen
 - `tools/make-icons.py`: builds icons (square for iOS, rounded/transparent for PC/Android, maskable) and iPhone splash screens
 
 ## Decisions
@@ -71,6 +74,23 @@ a higher-res original would sharpen them.
 - **GitHub Pages**: free plan = public repo only; no access control on the site. The app is reachable by URL,
   but the collection is only readable with the token.
 
+- **Scanning (v0.5.0)**
+  - Tesseract.js 7.0.0 from jsDelivr (pinned; the service worker caches it and its language data cache-first).
+  - Card found by its edges inside the guide frame (or whole uploaded photo), normalised to 630×880.
+  - Number read from the bottom-left (SV/SwSh/SM), then a wider band, then bottom-right (older cards).
+    Three preprocessed strips (adaptive thresholds dark/light + soft grey) × several page modes; stops early when
+    plausible. ETB mode: plausible = in that set. Any-set: reads the whole region and votes; plausible = a real set total.
+  - Parser tolerates a slash misread as 7/1/space and the rarity star read as a digit ("13071673", "130/1670").
+  - Image signature: dHash of the art + whole card + art mean colour. Distance: right card ~15–26 on a phone photo,
+    others 30+. A card is auto-picked only if the picture agrees (< 32, or < 45 when the total matched exactly)
+    and clearly beats the next option; otherwise the sheet offers look-alikes and a type-in box.
+  - ETB mode: if the number isn't in the chosen set (e.g. the box's promo), it checks every set automatically and
+    says "not from the set you're opening". Logged ETB = the chosen set; promo sets add the promo tag.
+  - Set signatures for ETB mode are built in the background (~10 s per set first time) and cached in IndexedDB.
+  - TCG Pocket (`tcgp`, digital-only) is excluded from the ETB picker and any-set matching.
+  - Bench (fake photos): engine 8/8 OCR, 8/8 image top-1; UI end-to-end 10/10 (incl. other-set and dark photos).
+    Not yet tested on a real phone camera.
+
 ## Progress
 - [x] Stage 1 (local): git, scaffold, icons/splash, manifest, service worker, CLAUDE.md
 - [x] Stage 1 (remote): repos created under Mok-y (2026-12-08), Pages on `main` / root, `.nojekyll`. Live: https://mok-y.github.io/pokemon-app/
@@ -85,9 +105,10 @@ a higher-res original would sharpen them.
       Still to do: price on the scan confirm screen (stage 5).
 - [x] Stage 4 (v0.4.0): sync built and tested (unit tests, live API round trip, in-page fake GitHub for UI: connect,
       auto-upload, offline queue, conflict merge, bad/expired token). Waiting for the user to create their token.
-- [ ] Stage 5: scanning (ETB mode OCR → image-hash fallback → any-set mode). ETB mode auto-records which ETB (set) each
-      scanned card came from, and shows its price on the confirm screen.
+- [x] Stage 5 (v0.5.0): Scan tab: ETB mode (set remembered, log-to-ETB switch) and Any set mode, rear camera with
+      card guide, photo upload, confirm sheet (picture, number, set, £ price, variant, Add), Undo toast,
+      "Not this card?" look-alikes, type-in number, search other sets.
 
 ## Next steps
-1. User creates the fine-grained token, connects iPhone and PC, tests sync.
-2. Stage 5: scanning (ETB mode first).
+1. User tests scanning with real cards on the iPhone; tune regions/thresholds from what fails.
+2. Confirm sync from the user's devices (no device commits in pokemon-app-data seen yet).

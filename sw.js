@@ -1,11 +1,11 @@
 // Service worker: app shell offline, TCGdex card images cached on first view.
 // Bump VERSION on every deploy so phones pick up the new files.
-const VERSION = 'v0.4.0';
+const VERSION = 'v0.5.0';
 const SHELL = `pa-shell-${VERSION}`;
 const IMAGES = 'pa-images-v1';
 const SHELL_FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/db.js', 'js/store.js', 'js/tcgdex.js', 'js/prices.js', 'js/merge.js', 'js/sync.js', 'js/sync-core.js',
+  'js/app.js', 'js/db.js', 'js/store.js', 'js/tcgdex.js', 'js/prices.js', 'js/merge.js', 'js/sync.js', 'js/sync-core.js', 'js/scan.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/favicon-32.png',
 ];
 
@@ -31,8 +31,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Card images and set logos never change: cache first, keep forever.
-  if (url.hostname === 'assets.tcgdex.net') {
+  // Card images, set logos and the pinned OCR engine + language data never change: cache first, keep forever.
+  if (url.hostname === 'assets.tcgdex.net' || url.hostname === 'cdn.jsdelivr.net' || url.hostname === 'tessdata.projectnaptha.com') {
     event.respondWith((async () => {
       const cache = await caches.open(IMAGES);
       const hit = await cache.match(req, { ignoreVary: true });

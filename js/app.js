@@ -5,7 +5,7 @@ import { getPrice, peekPrice, priceMany, defaultVariant, formatGBP, getRates } f
 import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -32,12 +32,14 @@ function setActiveTab(name) {
 }
 
 let toastTimer;
-export function toast(msg) {
+/** Small message above the tab bar. With action: {label, run} it shows a tappable button (e.g. Undo). */
+export function toast(msg, action) {
   const el = $('#toast');
-  el.textContent = msg;
+  el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button" class="toast-action">${esc(action.label)}</button>` : ''}`;
+  if (action) el.querySelector('.toast-action').onclick = () => { el.hidden = true; action.run(); };
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), 2200);
+  toastTimer = setTimeout(() => (el.hidden = true), action ? 4500 : 2200);
 }
 
 /** Header status: offline / syncing / sync problem (tap to open Settings). */
@@ -61,13 +63,14 @@ let currentKey = '';
 function route() {
   scrollMemory[currentKey] = scrollY;
   closeSheet();
+  stopCamera();
   const hash = location.hash || '#/';
   currentKey = hash;
   const token = ++renderToken;
   const [, page, arg] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [];
   if (page === 'set' && arg) { setActiveTab('sets'); renderSet(decodeURIComponent(arg), token); }
   else if (page === 'missing' && arg) { setActiveTab('sets'); renderMissing(decodeURIComponent(arg), token); }
-  else if (page === 'scan') { setActiveTab('scan'); renderScan(); }
+  else if (page === 'scan') { setActiveTab('scan'); renderScan(token); }
   else if (page === 'settings') { setActiveTab('settings'); renderSettings(); }
   else { setActiveTab('sets'); renderSets(token); }
 }
@@ -451,6 +454,7 @@ function closeSheet() {
 function etbOptions(selected) {
   const opts = ['<option value="">Not from an ETB</option>'];
   for (const s of seriesCache || []) {
+    if (s.id === 'tcgp') continue;  // TCG Pocket is digital-only: no boxes
     opts.push(`<optgroup label="${esc(s.name)}">`);
     for (const set of s.sets) opts.push(`<option value="${esc(set.id)}"${set.id === selected ? ' selected' : ''}>${esc(set.name)}</option>`);
     opts.push('</optgroup>');
@@ -488,16 +492,14 @@ async function openCardSheet(card, set) {
       </div>
       <p class="note" id="price-note"></p>
       <a class="btn block" href="${esc(ebayUrl(card, set))}" target="_blank" rel="noopener noreferrer">Search eBay UK</a>
-      <h3 class="section-title">Promo</h3>
+      <h3 class="section-title">Where it came from</h3>
       <div class="group" style="padding:4px 14px 12px">
         <div class="switch-row">
           <label for="promo">Promo card</label>
           <input class="switch" type="checkbox" id="promo" ${e?.promo ? 'checked' : ''}>
         </div>
-        <div ${e?.promo ? '' : 'hidden'} id="etb-wrap">
-          <label class="note" for="etb">Which ETB (set) it came from</label>
-          <select class="select" id="etb">${etbOptions(e?.etb)}</select>
-        </div>
+        <label class="note" for="etb">From an ETB (which set’s Elite Trainer Box)</label>
+        <select class="select" id="etb">${etbOptions(e?.etb)}</select>
       </div>`;
     sheet.querySelector('.sheet-close').onclick = closeSheet;
     for (const b of sheet.querySelectorAll('.stepper button')) {
@@ -511,11 +513,8 @@ async function openCardSheet(card, set) {
         navigator.vibrate?.(10);
       };
     }
-    $('#promo', sheet).onchange = (ev) => {
-      store.setPromo(card, set.id, ev.target.checked, $('#etb', sheet).value);
-      $('#etb-wrap', sheet).hidden = !ev.target.checked;
-    };
-    $('#etb', sheet).onchange = (ev) => store.setPromo(card, set.id, true, ev.target.value);
+    $('#promo', sheet).onchange = (ev) => store.setPromo(card, set.id, ev.target.checked);
+    $('#etb', sheet).onchange = (ev) => store.setEtb(card, set.id, ev.target.value);
   };
   draw();
   sheet.dataset.card = card.id;
@@ -544,11 +543,355 @@ async function fillSheetPrices(card) {
     : 'No market price available for this card.';
 }
 
-// ---------------------------------------------------------------- scan (stage 5)
-function renderScan() {
-  setTitle('Scan');
-  view.innerHTML = `<div class="empty">Scanning arrives in a later stage.<br>For now, open a set and tap a card to add it.</div>`;
+// ---------------------------------------------------------------- scan
+// ETB mode: pick the set once, then scan card after card. The number is read from the bottom corner
+// and matched within that set; image matching backs it up. Every card added is logged to that set's ETB.
+// Any set: reads number/total (and set code when it can) and suggests matching cards from any set.
+let camStream = null;
+function stopCamera() {
+  if (camStream) { for (const t of camStream.getTracks()) t.stop(); camStream = null; }
 }
+const isPromoSet = (set) => /promo/i.test(set.name);
+
+async function renderScan(token) {
+  setTitle('Scan');
+  const prefs = {
+    mode: localStorage.getItem('pa.scanMode') || 'etb',
+    set: localStorage.getItem('pa.scanSet') || '',
+    logEtb: localStorage.getItem('pa.scanLogEtb') !== '0',
+    anyEtb: localStorage.getItem('pa.scanAnyEtb') || '',
+  };
+  view.innerHTML = '<div class="spinner"></div>';
+  try { seriesCache ||= await getSeriesIndex(); } catch {
+    view.innerHTML = '<div class="empty">Couldn’t load the set list. Check your connection.</div>';
+    return;
+  }
+  if (token !== renderToken) return;
+  const firstSet = seriesCache[0]?.sets[0]?.id;
+  if (!prefs.set) prefs.set = firstSet;
+  scanEngine().then((s) => s.warmUpOcr());
+
+  view.innerHTML = `
+    <div class="toolbar">
+      <div class="segmented" id="scan-mode" role="group" aria-label="Scan mode">
+        <button type="button" data-v="etb">ETB mode</button>
+        <button type="button" data-v="any">Any set</button>
+      </div>
+      <div id="scan-opts"></div>
+    </div>
+    <div class="cam" id="cam">
+      <video id="cam-video" playsinline muted autoplay></video>
+      <div class="cam-guide" id="cam-guide"><span class="cam-corner"></span></div>
+      <div class="cam-msg" id="cam-msg">Starting camera…</div>
+      <div class="cam-busy" id="cam-busy" hidden><div class="spinner"></div><span id="cam-busy-text">Reading card…</span></div>
+    </div>
+    <div class="scan-actions">
+      <label class="btn" for="scan-file">Upload photo</label>
+      <input type="file" id="scan-file" accept="image/*" hidden>
+      <button class="shutter" id="shutter" type="button" aria-label="Scan card"></button>
+      <span class="scan-prep" id="scan-prep"></span>
+    </div>
+    <p class="note" style="text-align:center">Fill the frame with the card, flat and in good light, number in the bottom-left corner.</p>`;
+
+  const state = { set: null, sigs: null, sigsPromise: null };
+  const optsBox = $('#scan-opts');
+
+  function drawOpts() {
+    for (const b of $('#scan-mode').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === prefs.mode));
+    if (prefs.mode === 'etb') {
+      optsBox.innerHTML = `
+        <label class="note" for="scan-set">Which set (ETB) are you opening?</label>
+        <select class="select" id="scan-set" style="background:var(--surface)">${etbOptions(prefs.set).replace('<option value="">Not from an ETB</option>', '')}</select>
+        <div class="switch-row"><label for="scan-log">Log cards as from this ETB</label><input class="switch" type="checkbox" id="scan-log" ${prefs.logEtb ? 'checked' : ''}></div>`;
+      $('#scan-set').onchange = (e) => { prefs.set = e.target.value; localStorage.setItem('pa.scanSet', prefs.set); loadSet(); };
+      $('#scan-log').onchange = (e) => { prefs.logEtb = e.target.checked; localStorage.setItem('pa.scanLogEtb', prefs.logEtb ? '1' : '0'); };
+      loadSet();
+    } else {
+      optsBox.innerHTML = `
+        <label class="note" for="scan-etb">Log cards as from an ETB? (optional)</label>
+        <select class="select" id="scan-etb" style="background:var(--surface)">${etbOptions(prefs.anyEtb)}</select>`;
+      $('#scan-etb').onchange = (e) => { prefs.anyEtb = e.target.value; localStorage.setItem('pa.scanAnyEtb', prefs.anyEtb); };
+      $('#scan-prep').textContent = 'Best for Scarlet & Violet onwards';
+    }
+  }
+  $('#scan-mode').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    prefs.mode = b.dataset.v; localStorage.setItem('pa.scanMode', prefs.mode); drawOpts();
+  };
+
+  // ETB mode: load the set and prepare image matching in the background.
+  async function loadSet() {
+    const id = prefs.set;
+    state.set = null; state.sigs = null;
+    $('#scan-prep').textContent = 'Loading set…';
+    try {
+      const set = await getSet(id);
+      if (token !== renderToken || prefs.set !== id) return;
+      state.set = set;
+      const scan = await scanEngine();
+      state.sigsPromise = scan.setSignatures(set, (done, total) => {
+        if (token === renderToken && prefs.set === id) $('#scan-prep').textContent = done < total ? `Preparing image matching ${done}/${total}` : 'Ready';
+      }).then((s) => { if (prefs.set === id) state.sigs = s; return s; });
+    } catch {
+      if (token === renderToken) $('#scan-prep').textContent = 'Couldn’t load the set. Check your connection.';
+    }
+  }
+
+  // Camera
+  const video = $('#cam-video');
+  const msg = $('#cam-msg');
+  async function startCamera() {
+    if (!navigator.mediaDevices?.getUserMedia) { msg.textContent = 'Camera not available here. Use Upload photo.'; return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      });
+      if (token !== renderToken) { for (const t of stream.getTracks()) t.stop(); return; }
+      stopCamera();
+      camStream = stream;
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      msg.textContent = '';
+    } catch (err) {
+      msg.textContent = err?.name === 'NotAllowedError'
+        ? 'Camera access was blocked. Allow it in Settings › Safari › Camera (or your browser’s site settings), or use Upload photo.'
+        : 'Couldn’t start the camera. Use Upload photo instead.';
+    }
+  }
+
+  /** The guide frame in video pixels, slightly enlarged so the card's edges can be found inside it. */
+  function guideArea() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const box = $('#cam').getBoundingClientRect(), g = $('#cam-guide').getBoundingClientRect();
+    const scale = Math.max(box.width / vw, box.height / vh);  // object-fit: cover
+    const ox = (box.width - vw * scale) / 2, oy = (box.height - vh * scale) / 2;
+    const pad = 0.08;
+    let x = (g.left - box.left - ox) / scale, y = (g.top - box.top - oy) / scale, w = g.width / scale, h = g.height / scale;
+    x -= w * pad; y -= h * pad; w *= 1 + 2 * pad; h *= 1 + 2 * pad;
+    x = Math.max(0, x); y = Math.max(0, y); w = Math.min(vw - x, w); h = Math.min(vh - y, h);
+    return { x, y, w, h };
+  }
+
+  let busy = false;
+  async function processCard(getCanvas) {
+    if (busy) return;
+    busy = true;
+    const busyEl = $('#cam-busy');
+    busyEl.hidden = false;
+    $('#cam-busy-text').textContent = 'Reading card…';
+    try {
+      const scan = await scanEngine();
+      const cardCanvas = getCanvas(scan);
+      const result = prefs.mode === 'etb' ? await identifyInSet(scan, cardCanvas) : await identifyAnySet(scan, cardCanvas);
+      if (token !== renderToken) return;
+      openScanResult(result, cardCanvas);
+    } catch (err) {
+      toast(err.message || 'Couldn’t read that card. Try again.');
+    } finally {
+      busy = false;
+      busyEl.hidden = true;
+    }
+  }
+
+  async function identifyInSet(scan, cardCanvas) {
+    let set = state.set;
+    if (!set) { await loadSet(); set = state.set; }
+    if (!set) throw new Error('Pick a set first.');
+    const photoSig = scan.signature(cardCanvas);
+    const sigs = state.sigs || await Promise.race([state.sigsPromise, new Promise((r) => setTimeout(() => r(null), 4000))]);
+    const ranked = sigs ? scan.rankByImage(photoSig, sigs, set.cards) : [];
+    const ocr = await withTimeout(scan.readNumber(cardCanvas, { accept: (s) => !!scan.matchInSet(set, [s]) }), 12000, { candidates: [] });
+    const hit = scan.matchInSet(set, ocr.candidates);
+    const options = ranked.slice(0, 6).map((r) => ({ card: r.card, set }));
+    if (hit) {
+      return { main: { card: hit.card, set }, how: 'number', options: options.filter((o) => o.card.id !== hit.card.id).slice(0, 3), set, photoSig };
+    }
+    // Read a number that isn't in this set (e.g. the ETB's promo, or a card from another pack): look in every set.
+    {
+      $('#cam-busy-text').textContent = 'Not in this set? Checking others…';
+      const full = await withTimeout(scan.readNumber(cardCanvas, { mode: 'full' }), 15000, { candidates: [], code: null });
+      const found = full.candidates.length ? await scan.matchAnySet(full).catch(() => []) : [];
+      const best = found.length ? await scan.rankOptions(photoSig, found) : [];
+      // OCR can misread, so a card from another set is only offered if the picture agrees too.
+      const looksRight = plausibleOnly(best);
+      if (looksRight.length) {
+        return { main: confident(looksRight), how: 'several', options: looksRight.slice(0, 6), set, photoSig };
+      }
+    }
+    const lookAlikes = ranked.filter((r) => r.score < LOOKS_SAME + 6).slice(0, 3).map((r) => ({ card: r.card, set }));
+    return { main: null, how: lookAlikes.length ? 'image' : 'none', options: lookAlikes, set, photoSig };
+  }
+
+  // Picture distance (scan.distance): the right card scores ~15–26 on a phone photo, other cards 30+.
+  // A number read with an exact set total is trusted with a looser picture match (dark or glary photos).
+  const LOOKS_SAME = 32;
+  const plausibleOnly = (ranked) => ranked.filter((o) => o.score < LOOKS_SAME || (o.exact && o.score < 45));
+  const confident = (ranked) => {
+    const p = plausibleOnly(ranked);
+    if (!p.length) return null;
+    const clearWinner = p.length === 1 || p[0].score < p[1].score * 0.8;
+    return clearWinner && (p[0].exact || p[0].score < LOOKS_SAME - 4) ? p[0] : null;
+  };
+
+  async function identifyAnySet(scan, cardCanvas) {
+    const photoSig = scan.signature(cardCanvas);
+    const ocr = await withTimeout(scan.readNumber(cardCanvas, { mode: 'full' }), 15000, { candidates: [], code: null });
+    $('#cam-busy-text').textContent = 'Finding the set…';
+    const found = await scan.matchAnySet(ocr);
+    const ranked = found.length ? await scan.rankOptions(photoSig, found) : [];
+    const main = confident(ranked);
+    const plausible = plausibleOnly(ranked);
+    if (main) return { main, how: 'number', options: plausible.slice(0, 6), photoSig };
+    return { main: null, how: plausible.length ? 'several' : 'none', options: plausible.slice(0, 6), photoSig };
+  }
+
+  $('#shutter').onclick = () => {
+    if (!video.videoWidth) { toast('Camera isn’t ready. Use Upload photo.'); return; }
+    navigator.vibrate?.(15);
+    processCard((scan) => scan.extractCard(video, guideArea()));
+  };
+  $('#scan-file').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    const img = new Image();
+    img.src = URL.createObjectURL(file);
+    try { await img.decode(); } catch { toast('Couldn’t open that photo.'); return; }
+    processCard((scan) => scan.extractCard(img));
+  };
+
+  drawOpts();
+  startCamera();
+
+  // ---- result sheet
+  function openScanResult(result, cardCanvas) {
+    let current = result.main;
+    let variant = null;
+    const etbFor = () => (prefs.mode === 'etb' ? (prefs.logEtb ? prefs.set : null) : (prefs.anyEtb || null));
+    const draw = () => {
+      if (!current) { drawPicker(); return; }
+      const { card, set } = current;
+      variant = variant && card.variants.includes(variant) ? variant : card.variants[0];
+      const owned = store.totalQty(store.getEntry(card.id));
+      const etb = etbFor();
+      const etbName = etb ? (seriesCache.flatMap((s) => s.sets).find((s) => s.id === etb)?.name || etb) : '';
+      const others = result.options.filter((o) => o.card.id !== card.id).slice(0, 3);
+      sheet.innerHTML = `
+        <div class="grabber"></div>
+        <button class="sheet-close" type="button" aria-label="Close">${ICON_CLOSE}</button>
+        <div class="sheet-img zoom">${imageUrl(card, 'high') ? `<img src="${esc(imageUrl(card, 'high'))}" alt="${esc(card.name)}" crossorigin="anonymous">` : ''}</div>
+        <div style="text-align:center;margin-top:12px">
+          <div class="sheet-title">${esc(card.name)}</div>
+          <div class="sheet-sub">${esc(displayNumber(card, set))} · ${esc(set.name)}</div>
+          <div class="scan-price" id="scan-price">…</div>
+          <div class="sheet-sub">${owned ? `You have ${owned}` : 'New for your collection'}${result.how === 'image' ? ' · matched by picture' : ''}${prefs.mode === 'etb' && set.id !== prefs.set ? ' · not from the set you’re opening' : ''}</div>
+        </div>
+        ${card.variants.length > 1 ? `
+          <div class="segmented" id="scan-variant" style="margin-top:14px">
+            ${card.variants.map((v) => `<button type="button" data-v="${v}" aria-pressed="${v === variant}">${VARIANT_LABEL[v] || v}</button>`).join('')}
+          </div>` : `<p class="note" style="text-align:center">${VARIANT_LABEL[variant] || variant}</p>`}
+        <button class="btn primary block" id="scan-add" type="button" style="margin-top:14px;min-height:56px;font-size:17px">Add to collection</button>
+        ${etb ? `<p class="note" style="text-align:center">Logged as from the ${esc(etbName)} ETB${isPromoSet(set) ? ' · tagged promo' : ''}</p>` : isPromoSet(set) ? '<p class="note" style="text-align:center">Tagged as a promo</p>' : ''}
+        ${others.length ? `<h3 class="section-title">Not this card?</h3><div class="scan-alts">${others.map(altHtml).join('')}</div>` : ''}
+        <button class="btn block" id="scan-other" type="button" style="margin-top:10px">${prefs.mode === 'etb' ? 'Not in this set? Search any set' : 'Type the number instead'}</button>`;
+      wire();
+      loadPrice(card);
+    };
+    const altHtml = (o) => `
+      <button type="button" class="scan-alt" data-id="${esc(o.card.id)}">
+        <span class="thumb" style="width:64px">${imageUrl(o.card, 'low') ? `<img src="${esc(imageUrl(o.card, 'low'))}" alt="" crossorigin="anonymous">` : ''}</span>
+        <span class="scan-alt-name">${esc(o.card.name)}</span>
+        <span class="scan-alt-sub">${esc(displayNumber(o.card, o.set))}${prefs.mode === 'any' ? ` · ${esc(o.set.name)}` : ''}</span>
+      </button>`;
+    const drawPicker = () => {
+      const intro = result.how === 'image' ? 'Couldn’t read the number. Closest matches by picture:'
+        : result.how === 'several' ? (result.options.length === 1 ? 'Is it this card? Tap to check:' : `Found ${result.options.length} possible cards. Tap yours:`)
+        : 'Couldn’t recognise this card.';
+      sheet.innerHTML = `
+        <div class="grabber"></div>
+        <button class="sheet-close" type="button" aria-label="Close">${ICON_CLOSE}</button>
+        <div class="sheet-title" style="margin:4px 40px 10px 0">${intro}</div>
+        ${result.options.length ? `<div class="scan-alts">${result.options.map(altHtml).join('')}</div>` : ''}
+        <h3 class="section-title">Or type the number</h3>
+        <div class="toolbar-row">
+          <input class="input" id="scan-num" inputmode="numeric" placeholder="${prefs.mode === 'etb' ? 'e.g. 123' : 'e.g. 123/198'}" style="background:var(--surface-2)">
+          <button class="btn primary" id="scan-find" type="button">Find</button>
+        </div>
+        ${prefs.mode === 'etb' ? '<button class="btn block" id="scan-other" type="button" style="margin-top:10px">Not in this set? Search any set</button>' : ''}
+        <p class="note">Tip: hold the card flat, fill the frame and avoid glare on the number.</p>`;
+      wire();
+      $('#scan-find', sheet).onclick = findTyped;
+      $('#scan-num', sheet).onkeydown = (e) => { if (e.key === 'Enter') findTyped(); };
+    };
+    async function findTyped() {
+      const val = $('#scan-num', sheet).value.trim();
+      const scan = await scanEngine();
+      if (prefs.mode === 'etb' && result.set) {
+        const n = parseInt(val, 10);
+        const card = result.set.cards.find((c) => parseInt(c.localId, 10) === n || c.localId.toLowerCase() === val.toLowerCase());
+        if (card) { current = { card, set: result.set }; draw(); } else toast(`No ${val} in ${result.set.name}`);
+        return;
+      }
+      const p = scan.parseNumber(val);
+      const found = p.matches.length ? await scan.matchAnySet({ candidates: p.matches, code: null }) : [];
+      if (!found.length) { toast('No match. Type it as number/total, e.g. 123/198'); return; }
+      result.options = await scan.rankOptions(result.photoSig, found);
+      if (result.options.length === 1) { current = result.options[0]; draw(); } else { result.how = 'several'; current = null; drawPicker(); }
+    }
+    function wire() {
+      sheet.querySelector('.sheet-close').onclick = closeSheet;
+      for (const b of sheet.querySelectorAll('.scan-alt')) {
+        b.onclick = () => { const o = result.options.find((x) => x.card.id === b.dataset.id); if (o) { current = o; variant = null; draw(); } };
+      }
+      const vs = $('#scan-variant', sheet);
+      if (vs) vs.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; variant = b.dataset.v; for (const x of vs.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b)); loadPrice(current.card); };
+      const add = $('#scan-add', sheet);
+      if (add) add.onclick = () => {
+        const { card, set } = current;
+        const v = variant;
+        store.addScanned(card, set.id, v, { etb: etbFor(), promo: isPromoSet(set) });
+        navigator.vibrate?.(20);
+        closeSheet();
+        toast(`Added ${card.name} ${displayNumber(card, set)}${v !== 'normal' ? ` (${VARIANT_LABEL[v]})` : ''}`, { label: 'Undo', run: () => { store.removeOne(card, set.id, v); toast('Removed'); } });
+      };
+      const other = $('#scan-other', sheet);
+      if (other) other.onclick = async () => {
+        if (prefs.mode === 'etb' && other.textContent.includes('any set')) {
+          other.disabled = true; other.textContent = 'Searching all sets…';
+          const scan = await scanEngine();
+          try {
+            const any = await identifyAnySet(scan, cardCanvas);
+            result.options = any.main ? [any.main, ...any.options] : any.options;
+            result.how = any.main ? 'several' : any.how;
+            current = any.main || null;
+            if (!result.options.length) toast('Couldn’t find it in any set. Try a clearer photo or type the number.');
+            draw();
+          } catch { toast('Couldn’t search other sets.'); other.disabled = false; }
+        } else { current = null; drawPicker(); }
+      };
+    }
+    async function loadPrice(card) {
+      const el = $('#scan-price', sheet);
+      if (!el) return;
+      el.textContent = '…';
+      try {
+        const p = await getPrice(card.id, variant);
+        if ($('#scan-price', sheet) === el) el.textContent = p.gbp != null ? `≈ ${formatGBP(p.gbp)}` : 'No price';
+      } catch { el.textContent = 'Price unavailable offline'; }
+    }
+    draw();
+    sheet.dataset.card = 'scan';
+    sheet.hidden = false;
+    backdrop.hidden = false;
+  }
+}
+
+function withTimeout(promise, ms, fallback) {
+  return Promise.race([promise, new Promise((r) => setTimeout(() => r(fallback), ms))]);
+}
+let scanModule;
+const scanEngine = () => (scanModule ||= import('./scan.js'));
 
 // ---------------------------------------------------------------- settings
 function renderSettings() {
@@ -691,7 +1034,7 @@ sync.startSync(toast);
 route();
 navigator.storage?.persist?.().catch(() => {});
 
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+if ('serviceWorker' in navigator && location.protocol === 'https:') {  // not on localhost: keeps development uncached
   const hadController = !!navigator.serviceWorker.controller;  // false on the very first install
   // A new version takes over as soon as it's downloaded; reload once so it's used straight away.
   // Collection edits are saved instantly, so reloading never loses anything.
