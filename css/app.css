@@ -487,13 +487,26 @@ html[data-nav="fade"]::view-transition-old(root), html[data-nav="fade"]::view-tr
 
 /* ---------- Master-set layout: one tile per card per finish ---------- */
 .layout-toggle { margin-bottom: 10px; }
-.finish-label {
-  align-self: flex-start; margin: 0 2px; font-size: 10px; font-weight: 700; letter-spacing: 0.02em;
-  line-height: 16px; padding: 0 5px; border-radius: 5px; border: 1px solid var(--outline); color: var(--text-2);
+.master-list { display: grid; gap: 0; }
+@media (min-width: 700px) { .master-list { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; } }
+.master-list .secret-divider { margin-top: 18px; }
+.mgroup { padding: 18px 0 20px; border-bottom: 0.5px solid var(--line); }
+.mgroup-head { display: flex; align-items: baseline; gap: 10px; padding: 0 2px 12px; }
+.mgroup-head b {
+  font-size: 13px; font-weight: 600; color: var(--text-3); font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
 }
-.slot.owned .finish-label { background: var(--text); border-color: var(--text); color: #000; }
-.slot.fin-reverse .finish-label { border-style: dashed; }
-.slot.owned.fin-reverse .finish-label { border-style: solid; }
+.mgroup-name {
+  flex: 1; min-width: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mgroup-count { font-size: 13px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.mgroup.done .mgroup-count { color: var(--text); font-weight: 600; }
+.mgroup-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.slot { gap: 8px; }
+.slot .card-img { border-radius: 8px; box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 6px 16px rgba(0, 0, 0, 0.5); }
+.slot.missing .card-img { box-shadow: none; }
+.finish-label { text-align: center; font-size: 12px; font-weight: 500; color: var(--text-3); letter-spacing: 0.01em; }
+.slot.owned .finish-label { color: var(--text); font-weight: 600; }
 /* foil sheen so reverse holo / holo tiles read differently from the normal next to them */
 .foil-sheen { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; }
 .fin-reverse .foil-sheen {

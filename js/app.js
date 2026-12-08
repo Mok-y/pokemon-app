@@ -6,7 +6,7 @@ import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 import { recordValue, historyRange, drawLineChart } from './chart.js';
 
-const APP_VERSION = '0.10.1';
+const APP_VERSION = '0.10.2';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -373,17 +373,16 @@ async function renderSet(setId, token) {
     let dividerShown = false;
     const master = state.layout === 'master';
     for (const c of set.cards) {
-      // Master layout: every finish of a card gets its own tile, side by side in set order.
-      const tiles = master
-        ? (matchesQuery(c) ? c.variants.filter((v) => matchesSlot(c, v)).map((v) => slotHtml(c, set, v)) : [])
-        : (matches(c) ? [cardHtml(c, set)] : []);
-      if (!tiles.length) continue;
+      // Master layout: one row per card (number + name once), its finishes side by side underneath.
+      const vs = master && matchesQuery(c) ? c.variants.filter((v) => matchesSlot(c, v)) : [];
+      if (master ? !vs.length : !matches(c)) continue;
       if (!dividerShown && !isMainSet(c, set.official) && set.official) {
         dividerShown = true;
         parts.push(`<div class="secret-divider">Above ${set.official} · secret rares</div>`);
       }
-      parts.push(...tiles);
+      parts.push(master ? groupHtml(c, set, vs) : cardHtml(c, set));
     }
+    grid.className = master ? 'master-list' : 'grid';
     grid.innerHTML = parts.join('') || `<div class="empty" style="grid-column:1/-1">No cards match.</div>`;
   }
 
@@ -399,9 +398,10 @@ async function renderSet(setId, token) {
     for (const id of ids) {
       const card = set.cards.find((c) => c.id === id);
       if (!card) continue;
-      for (const el of grid.querySelectorAll(`.card[data-id="${CSS.escape(id)}"]`)) {
-        el.outerHTML = el.dataset.v ? slotHtml(card, set, el.dataset.v) : cardHtml(card, set);
-      }
+      const group = grid.querySelector(`.mgroup[data-id="${CSS.escape(id)}"]`);
+      if (group) { group.outerHTML = groupHtml(card, set, card.variants); continue; }
+      const el = grid.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
+      if (el) el.outerHTML = cardHtml(card, set);
     }
   });
 }
@@ -436,9 +436,20 @@ function slotHtml(c, set, v) {
         ${qty ? `<span class="badge">${qty}</span>` : ''}
         ${entry?.promo ? '<span class="tagdot">PROMO</span>' : ''}
       </span>
-      <span class="card-meta"><b>${esc(c.localId)}</b><span>${esc(c.name)}</span></span>
-      <span class="finish-label">${esc(label)}</span>
+      <span class="finish-label">${qty ? '✓ ' : ''}${esc(label)}</span>
     </button>`;
+}
+/** Master-set row: "001 · Tropius  1/2", then that card's finishes side by side. */
+function groupHtml(c, set, vs) {
+  const q = store.getEntry(c.id)?.q || {};
+  const have = c.variants.filter((v) => q[v] > 0).length;
+  const done = have === c.variants.length;
+  return `
+    <section class="mgroup${done ? ' done' : ''}" data-id="${esc(c.id)}">
+      <div class="mgroup-head"><b>${esc(c.localId)}</b><span class="mgroup-name">${esc(c.name)}</span>
+        <span class="mgroup-count">${done ? '✓ ' : ''}${have}/${c.variants.length}</span></div>
+      <div class="mgroup-tiles">${vs.map((v) => slotHtml(c, set, v)).join('')}</div>
+    </section>`;
 }
 const FINISH_SHORT = { normal: 'N', reverse: 'R', holo: 'H', firstEdition: '1st' };
 /** Small markers under a card tile, one per finish it's printed in: filled = you have it. */
