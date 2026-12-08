@@ -475,3 +475,23 @@ html[data-nav="fade"]::view-transition-old(root), html[data-nav="fade"]::view-tr
   .skel::after { display: none; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+
+/* ---------- Finish markers on card tiles (master set) ---------- */
+.finishes { display: flex; gap: 3px; padding: 0 2px; }
+.finishes i {
+  font-style: normal; font-size: 10px; font-weight: 700; line-height: 16px; min-width: 18px; text-align: center;
+  border-radius: 5px; border: 1px solid var(--outline); color: var(--text-3); padding: 0 3px;
+}
+.finishes i.have { background: var(--text); border-color: var(--text); color: #000; }
+.finish-name { font-weight: 600; color: var(--text); }
+
+/* ---------- Camera tools ---------- */
+.cam-torch {
+  position: absolute; right: 10px; top: 10px; width: 44px; height: 44px; border-radius: 22px; border: 0;
+  background: rgba(0, 0, 0, 0.55); color: #fff; display: grid; place-items: center;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.cam-torch svg { width: 22px; height: 22px; }
+.cam-torch[aria-pressed="true"] { background: #ffd60a; color: #000; }
+.cam-tools { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.cam-tools .select { flex: 1; }

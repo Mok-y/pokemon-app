@@ -1,4 +1,4 @@
-import { getSeriesIndex, getSet, imageUrl, logoUrl, isMainSet, displayNumber, VARIANT_LABEL } from './tcgdex.js';
+import { getSeriesIndex, getSet, imageUrl, logoUrl, isMainSet, displayNumber, VARIANT_LABEL, masterSlots } from './tcgdex.js';
 import * as store from './store.js';
 import { kvClear } from './db.js';
 import { getPrice, getRarity, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
@@ -6,7 +6,7 @@ import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 import { recordValue, historyRange, drawLineChart } from './chart.js';
 
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '0.10.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -317,21 +317,24 @@ async function renderSet(setId, token) {
   }
 
   function drawStats() {
+    // Main set: cards owned in any finish. Master set: every finish of every card (normal, reverse holo, holo…).
     let main = 0, master = 0, mainTotal = 0;
     for (const c of set.cards) {
-      const own = store.isOwned(c.id);
-      if (isMainSet(c, set.official)) { mainTotal++; if (own) main++; }
-      if (own) master++;
+      const q = store.getEntry(c.id)?.q || {};
+      if (isMainSet(c, set.official)) { mainTotal++; if (store.isOwned(c.id)) main++; }
+      for (const v of c.variants) if (q[v] > 0) master++;
     }
     const mainOf = set.official || mainTotal;
+    const masterOf = masterSlots(set);
     $('#stats').innerHTML = `
       <div class="stat"><div class="stat-label">Main set</div>
         <div class="stat-value">${main}<small>/${mainOf}</small></div>
         <div class="bar"><i style="width:${pct(main, mainOf)}%"></i></div></div>
       <div class="stat"><div class="stat-label">Master set</div>
-        <div class="stat-value">${master}<small>/${set.cards.length}</small></div>
-        <div class="bar"><i style="width:${pct(master, set.cards.length)}%"></i></div></div>`;
-    $('#missing-count').innerHTML = `${mainOf - main}<small> main · ${set.cards.length - master} master</small>`;
+        <div class="stat-value">${master}<small>/${masterOf}</small></div>
+        <div class="bar"><i style="width:${pct(master, masterOf)}%"></i></div>
+        <div class="note" style="padding:4px 0 0">Every card in every finish</div></div>`;
+    $('#missing-count').innerHTML = `${mainOf - main}<small> main · ${masterOf - master} master</small>`;
     drawValue();
   }
 
@@ -378,14 +381,22 @@ function cardHtml(c, set) {
   const qty = store.totalQty(entry);
   const img = imageUrl(c, 'low');
   return `
-    <button type="button" class="card ${qty ? 'owned' : 'missing'}" data-id="${esc(c.id)}" aria-label="${esc(c.name)} ${esc(displayNumber(c, set))}${qty ? `, owned ${qty}` : ', missing'}">
+    <button type="button" class="card ${qty ? 'owned' : 'missing'}" data-id="${esc(c.id)}" aria-label="${esc(c.name)} ${esc(displayNumber(c, set))}${qty ? `, owned ${qty}` : ', missing'}${c.variants.length > 1 ? `. ${c.variants.map((v) => `${VARIANT_LABEL[v] || v} ${(entry?.q?.[v] || 0) > 0 ? 'owned' : 'missing'}`).join(', ')}` : ''}">
       <span class="card-img">
         ${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async" crossorigin="anonymous">` : `<span class="noimg">${esc(c.name)}</span>`}
         ${qty ? `<span class="badge">${qty}</span>` : ''}
         ${entry?.promo ? '<span class="tagdot">PROMO</span>' : ''}
       </span>
       <span class="card-meta"><b>${esc(c.localId)}</b><span>${esc(c.name)}</span></span>
+      ${finishPills(c, entry)}
     </button>`;
+}
+const FINISH_SHORT = { normal: 'N', reverse: 'R', holo: 'H', firstEdition: '1st' };
+/** Small markers under a card tile, one per finish it's printed in: filled = you have it. */
+function finishPills(c, entry) {
+  if (c.variants.length < 2) return '';
+  const q = entry?.q || {};
+  return `<span class="finishes" aria-hidden="true">${c.variants.map((v) => `<i class="${q[v] > 0 ? 'have' : ''}" title="${VARIANT_LABEL[v] || v}">${FINISH_SHORT[v] || v}</i>`).join('')}</span>`;
 }
 
 // ---------------------------------------------------------------- value helpers
@@ -432,8 +443,8 @@ async function showValue(items, valueEl, noteEl, alive, onDone) {
 }
 
 /** eBay UK: Buy It Now, UK sellers only, lowest price + postage first. */
-function ebayUrl(card, set) {
-  const q = `${card.name} ${displayNumber(card, set)}`;
+function ebayUrl(card, set, variant = null) {
+  const q = `${card.name} ${displayNumber(card, set)}${variant === 'reverse' ? ' reverse holo' : ''}`;
   return `https://www.ebay.co.uk/sch/i.html?_nkw=${encodeURIComponent(q).replace(/%20/g, '+')}&LH_BIN=1&LH_PrefLoc=1&_sop=15`;
 }
 
@@ -478,64 +489,74 @@ async function renderMissing(setId, token) {
     <div class="group" id="m-list"></div>`;
 
   const list = $('#m-list');
-  const missing = () => set.cards.filter((c) => !store.isOwned(c.id) && (state.scope === 'master' || isMainSet(c, set.official)));
-  const priceOf = (c) => prices.get(c.id)?.gbp;
+  // Main set: cards you have in no finish. Master set: every card × finish you don't have (one row each).
+  const missing = () => {
+    if (state.scope !== 'master') return set.cards.filter((c) => !store.isOwned(c.id) && isMainSet(c, set.official)).map((c) => ({ c, v: defaultVariant(c), slot: false }));
+    const out = [];
+    for (const c of set.cards) { const q = store.getEntry(c.id)?.q || {}; for (const v of c.variants) if (!(q[v] > 0)) out.push({ c, v, slot: true }); }
+    return out;
+  };
+  const key = (it) => `${it.c.id}|${it.v}`;
+  const priceOf = (it) => prices.get(key(it))?.gbp;
 
-  function sorted(cards) {
-    if (state.sort !== 'price') return cards;
-    return [...cards].sort((a, b) => (priceOf(b) ?? -1) - (priceOf(a) ?? -1));
+  function sorted(items) {
+    if (state.sort !== 'price') return items;
+    return [...items].sort((a, b) => (priceOf(b) ?? -1) - (priceOf(a) ?? -1));
   }
 
-  function rowHtml(c) {
+  function rowHtml(it) {
+    const { c, v, slot } = it;
     const img = imageUrl(c, 'low');
-    const p = prices.get(c.id);
+    const p = prices.get(key(it));
     return `
       <div class="row miss-row" data-id="${esc(c.id)}">
-        <button type="button" class="miss-open" aria-label="Open ${esc(c.name)}">
+        <button type="button" class="miss-open" aria-label="Open ${esc(c.name)}${slot ? `, ${esc(VARIANT_LABEL[v] || v)}` : ''}">
           <span class="thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" crossorigin="anonymous">` : ''}</span>
           <span class="row-main">
             <span class="row-title">${esc(c.name)}</span>
-            <span class="row-sub">${esc(displayNumber(c, set))}</span>
+            <span class="row-sub">${esc(displayNumber(c, set))}${slot ? ` · <b class="finish-name">${esc(VARIANT_LABEL[v] || v)}</b>` : ''}</span>
           </span>
-          <span class="price" data-price="${esc(c.id)}">${p ? (p.gbp != null ? formatGBP(p.gbp) : '—') : '…'}</span>
+          <span class="price" data-price="${esc(key(it))}">${p ? (p.gbp != null ? formatGBP(p.gbp) : '—') : '…'}</span>
         </button>
-        <a class="btn ebay" href="${esc(ebayUrl(c, set))}" target="_blank" rel="noopener noreferrer">eBay</a>
+        <a class="btn ebay" href="${esc(ebayUrl(c, set, slot ? v : null))}" target="_blank" rel="noopener noreferrer">eBay</a>
       </div>`;
   }
 
-  function drawTotals(cards) {
-    const of = state.scope === 'master' ? set.cards.length : (set.official || set.cards.filter((c) => isMainSet(c, set.official)).length);
-    $('#m-count').innerHTML = `${cards.length}<small>/${of}</small>`;
+  function drawTotals(items) {
+    const of = state.scope === 'master' ? masterSlots(set) : (set.official || set.cards.filter((c) => isMainSet(c, set.official)).length);
+    $('#m-count').innerHTML = `${items.length}<small>/${of}</small>`;
     let total = 0, known = 0;
-    for (const c of cards) { const g = priceOf(c); if (prices.has(c.id)) known++; if (g != null) total += g; }
-    $('#m-cost').textContent = cards.length ? `≈ ${formatGBP(total)}` : formatGBP(0);
-    $('#m-note').textContent = known < cards.length ? `Pricing ${known} of ${cards.length}…` : cards.length ? 'Standard printing, market price' : '';
+    for (const it of items) { const g = priceOf(it); if (prices.has(key(it))) known++; if (g != null) total += g; }
+    $('#m-cost').textContent = items.length ? `≈ ${formatGBP(total)}` : formatGBP(0);
+    $('#m-note').textContent = known < items.length ? `Pricing ${known} of ${items.length}…`
+      : items.length ? (state.scope === 'master' ? 'Each finish, market price' : 'Standard printing, market price') : '';
   }
 
   function draw() {
     for (const [id, v] of [['scope', state.scope], ['sort', state.sort]]) {
       for (const b of $(`#${id}`).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === v));
     }
-    const cards = missing();
-    list.innerHTML = cards.length ? sorted(cards).map(rowHtml).join('') : `<div class="empty">Nothing missing. Set complete!</div>`;
-    drawTotals(cards);
-    loadPrices(cards);
+    const items = missing();
+    list.innerHTML = items.length ? sorted(items).map(rowHtml).join('') : `<div class="empty">Nothing missing. ${state.scope === 'master' ? 'Master' : 'Main'} set complete!</div>`;
+    drawTotals(items);
+    loadPrices(items);
   }
 
   let loading = false;
-  async function loadPrices(cards) {
-    const todo = cards.filter((c) => !prices.has(c.id));
+  async function loadPrices(items) {
+    const todo = items.filter((it) => !prices.has(key(it)));
     if (!todo.length || loading) return;
     loading = true;
-    await priceMany(todo.map((c) => ({ cardId: c.id, variant: defaultVariant(c), card: c })), (it, p) => {
+    await priceMany(todo.map((it) => ({ cardId: it.c.id, variant: it.v, key: key(it) })), (it, p) => {
       if (token !== renderToken) return;
-      prices.set(it.cardId, p);
-      const el = list.querySelector(`[data-price="${CSS.escape(it.cardId)}"]`);
+      prices.set(it.key, p);
+      const el = list.querySelector(`[data-price="${CSS.escape(it.key)}"]`);
       if (el) el.textContent = p.gbp != null ? formatGBP(p.gbp) : '—';
       drawTotals(missing());
     });
     loading = false;
     if (token === renderToken && state.sort === 'price') draw();
+    else if (token === renderToken && missing().some((it) => !prices.has(key(it)))) loadPrices(missing());
   }
 
   $('#scope').addEventListener('click', (e) => {
@@ -553,13 +574,13 @@ async function renderMissing(setId, token) {
   });
 
   function listText() {
-    const cards = sorted(missing());
+    const items = sorted(missing());
     const label = state.scope === 'master' ? 'master set' : 'main set';
-    const lines = cards.map((c) => {
-      const g = priceOf(c);
-      return `${displayNumber(c, set)} ${c.name}${g != null ? ` (≈ ${formatGBP(g)})` : ''}`;
+    const lines = items.map((it) => {
+      const g = priceOf(it);
+      return `${displayNumber(it.c, set)} ${it.c.name}${it.slot ? ` (${VARIANT_LABEL[it.v] || it.v})` : ''}${g != null ? ` ≈ ${formatGBP(g)}` : ''}`;
     });
-    return `${set.name}: missing ${cards.length} (${label})\n${lines.join('\n')}`;
+    return `${set.name}: missing ${items.length} (${label})\n${lines.join('\n')}`;
   }
   $('#copy').onclick = async () => {
     try { await navigator.clipboard.writeText(listText()); toast('Missing list copied'); }
@@ -819,6 +840,8 @@ async function openCardSheet(card, set) {
   const draw = () => {
     const e = store.getEntry(card.id);
     const img = imageUrl(card, 'high');
+    // finishes it's printed in, plus any you've already recorded (kept visible even if the data changes)
+    const finishes = [...new Set([...card.variants, ...Object.keys(e?.q || {}).filter((k) => e.q[k] > 0)])];
     sheet.innerHTML = `
       <div class="grabber"></div>
       <button class="sheet-close" type="button" aria-label="Close">${ICON_CLOSE}</button>
@@ -832,7 +855,7 @@ async function openCardSheet(card, set) {
       </div>
       <h3 class="section-title">Owned</h3>
       <div class="group" style="padding:0 14px">
-        ${card.variants.map((v) => `
+        ${finishes.map((v) => `
           <div class="variant-row">
             <span class="variant-name">${VARIANT_LABEL[v] || v}<span class="variant-price" data-pv="${v}">…</span></span>
             <div class="stepper">
@@ -906,6 +929,9 @@ function stopCamera() {
   if (camStream) { for (const t of camStream.getTracks()) t.stop(); camStream = null; }
 }
 const isPromoSet = (set) => /promo/i.test(set.name);
+// Reverse-holo learning: shimmer scores of cards the user confirmed (reverse or not), newest 100.
+const foilSamples = () => { try { return JSON.parse(localStorage.getItem('pa.foilSamples')) || []; } catch { return []; } };
+const addFoilSample = (x) => localStorage.setItem('pa.foilSamples', JSON.stringify([...foilSamples(), x].slice(-100)));
 const setName = (id) => seriesCache?.flatMap((s) => s.sets).find((s) => s.id === id)?.name || id;
 
 async function renderScan(token) {
@@ -938,6 +964,13 @@ async function renderScan(token) {
       <div class="cam-guide" id="cam-guide"><span class="cam-corner"></span></div>
       <div class="cam-msg" id="cam-msg">Starting camera…</div>
       <div class="cam-status" id="cam-status" hidden></div>
+      <button class="cam-torch" id="cam-torch" type="button" aria-label="Torch" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8l-1 6h-6zM9 8h6v3l-2 4v7h-2v-7l-2-4z"/></svg>
+      </button>
+    </div>
+    <div class="cam-tools" id="cam-tools" hidden>
+      <label class="note" for="cam-lens" style="padding:0">Camera</label>
+      <select class="select" id="cam-lens" style="background:var(--surface)"></select>
     </div>
     <div class="scan-actions">
       <label class="btn" for="scan-file">Upload photo</label>
@@ -945,7 +978,7 @@ async function renderScan(token) {
       <button class="shutter" id="shutter" type="button" aria-label="Read the card now"></button>
       <span class="scan-prep" id="scan-prep"></span>
     </div>
-    <p class="note" style="text-align:center">Just hold the card in the frame: it reads it by itself. Tilt it slightly so the foil catches the light.</p>`;
+    <p class="note" style="text-align:center">Hold the card flat in the frame: it reads it by itself. While it reads, tilt the card a little so the foil catches the light (that’s how it spots a reverse holo).</p>`;
 
   const state = { set: null, sigs: null, sigsPromise: null };
   const status = (text) => { const el = $('#cam-status'); if (!el) return; el.hidden = !text; el.textContent = text || ''; };
@@ -989,23 +1022,61 @@ async function renderScan(token) {
   // ---- camera
   const video = $('#cam-video');
   const msg = $('#cam-msg');
-  async function startCamera() {
+  // iPhones have several back lenses. The plain "Back Camera" (wide) can't focus closer than ~15–20 cm on
+  // Pro models, so a card held close is blurry. The virtual "Triple" / "Dual Wide" cameras switch to the
+  // ultra-wide's macro mode by themselves, so they're preferred. The choice is remembered (pa.camId).
+  const lensRank = (label) => /triple/i.test(label) ? 0 : /dual wide/i.test(label) ? 1 : /dual/i.test(label) ? 2
+    : /ultra wide|telephoto/i.test(label) ? 6 : /back|rear|environment/i.test(label) ? 3 : 4;
+  const lensName = (label, i) => (label || `Camera ${i + 1}`).replace(/^Back /i, '').replace(/ Camera$/i, '') + (/triple|dual wide/i.test(label) ? ' (auto close-up)' : '');
+  const openStream = (deviceId) => navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }),
+      width: { ideal: 3840 }, height: { ideal: 2160 },  // 4K where offered: the collector number is tiny
+    },
+  });
+  const backCameras = async () => (await navigator.mediaDevices.enumerateDevices())
+    .filter((d) => d.kind === 'videoinput' && !/front|facetime|user/i.test(d.label));
+
+  async function startCamera(deviceId = localStorage.getItem('pa.camId') || '') {
     if (!navigator.mediaDevices?.getUserMedia) { msg.textContent = 'Camera not available here. Use Upload photo.'; return; }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-      });
+      let stream = await openStream(deviceId || null).catch(() => (deviceId ? openStream(null) : Promise.reject()));
+      if (token !== renderToken) { for (const t of stream.getTracks()) t.stop(); return; }
+      // First time: labels are only readable after permission, so pick the best lens now and switch to it.
+      const cams = await backCameras().catch(() => []);
+      if (!deviceId && cams.length > 1) {
+        const best = [...cams].sort((a, b) => lensRank(a.label) - lensRank(b.label))[0];
+        const cur = stream.getVideoTracks()[0]?.getSettings?.().deviceId;
+        if (best?.deviceId && best.deviceId !== cur) {
+          for (const t of stream.getTracks()) t.stop();
+          stream = await openStream(best.deviceId).catch(() => openStream(null));
+        }
+      }
       if (token !== renderToken) { for (const t of stream.getTracks()) t.stop(); return; }
       stopCamera();
       camStream = stream;
       video.srcObject = stream;
       await video.play().catch(() => {});
       msg.textContent = '';
-      // Ask for continuous focus where the browser allows it (close-up cards).
       const track = stream.getVideoTracks()[0];
       const caps = track.getCapabilities?.() || {};
+      // Continuous focus where the browser allows it (close-up cards).
       if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      // Lens picker (only when there's a choice).
+      const curId = track.getSettings?.().deviceId;
+      if (cams.length > 1) {
+        $('#cam-tools').hidden = false;
+        $('#cam-lens').innerHTML = cams.map((c, i) => `<option value="${esc(c.deviceId)}"${c.deviceId === curId ? ' selected' : ''}>${esc(lensName(c.label, i))}</option>`).join('');
+      }
+      // Torch (iPhone Safari 17.4+, Android Chrome).
+      const torch = $('#cam-torch');
+      torch.hidden = !caps.torch;
+      torch.setAttribute('aria-pressed', 'false');
+      torch.onclick = () => {
+        const on = torch.getAttribute('aria-pressed') !== 'true';
+        track.applyConstraints({ advanced: [{ torch: on }] }).then(() => torch.setAttribute('aria-pressed', String(on))).catch(() => toast('Couldn’t switch the light on.'));
+      };
       live.start();
     } catch (err) {
       msg.textContent = err?.name === 'NotAllowedError'
@@ -1013,6 +1084,11 @@ async function renderScan(token) {
         : 'Couldn’t start the camera. Use Upload photo instead.';
     }
   }
+  $('#cam-lens').onchange = (e) => {
+    localStorage.setItem('pa.camId', e.target.value);
+    live.stop(); stopCamera(); msg.textContent = 'Switching camera…';
+    startCamera(e.target.value);
+  };
 
   /** The guide frame in video pixels, slightly enlarged so the card's edges can be found inside it. */
   function guideArea() {
@@ -1037,6 +1113,7 @@ async function renderScan(token) {
     foil: [],             // foil grids of that card
     attempts: 0,          // failed reads of that card
     doneThumb: null,      // card already shown: wait for a different one
+    best: null, bestSharp: 0,  // sharpest still frame of this card (cropped), used for the read
     start() { if (!this.timer) this.tick(); },
     stop() { clearTimeout(this.timer); this.timer = null; },
     async tick() {
@@ -1047,24 +1124,29 @@ async function renderScan(token) {
       if (!scan) { scanEngine(); return; }
       const look = scan.lookAtFrame(video, guideArea());
       if (!look) {
-        if (++this.gone >= 3) { this.prev = null; this.steady = 0; this.cardThumb = null; this.foil = []; this.attempts = 0; this.doneThumb = null; }
+        if (++this.gone >= 3) { this.prev = null; this.steady = 0; this.cardThumb = null; this.foil = []; this.attempts = 0; this.doneThumb = null; this.best = null; this.bestSharp = 0; }
         if (!busy) status('Hold a card in the frame');
         return;
       }
       this.gone = 0;
       // Same card as before? Otherwise start again.
-      if (!this.cardThumb || scan.thumbDiff(look.thumb, this.cardThumb) > 38) { this.cardThumb = look.thumb; this.foil = []; this.attempts = 0; }
+      if (!this.cardThumb || scan.thumbDiff(look.thumb, this.cardThumb) > 38) { this.cardThumb = look.thumb; this.foil = []; this.attempts = 0; this.best = null; this.bestSharp = 0; }
       this.foil.push(look.foil); if (this.foil.length > 24) this.foil.shift();
       const still = scan.thumbDiff(look.thumb, this.prev) < 14;
       this.prev = look.thumb;
       this.steady = still ? this.steady + 1 : 0;
+      // Keep the sharpest still frame of this card: the read uses it (a moment of hand shake or refocus
+      // blurs the tiny collector number).
+      if (still && !busy && look.sharp > this.bestSharp) { this.bestSharp = look.sharp; this.best = scan.extractCard(video, guideArea()); }
       if (busy) return;
       if (this.doneThumb && scan.thumbDiff(look.thumb, this.doneThumb) < 30) { status('Next card'); return; }
       this.doneThumb = null;
       if (this.steady < 2) { status('Hold still…'); return; }
       this.steady = 0;
       // 1st look: only the set being opened (quick). 2nd: every set too. 3rd: show whatever it found.
-      const res = await processCard((s) => s.extractCard(video, guideArea()), { live: true, quick: this.attempts === 0, final: this.attempts >= 2 });
+      const frame = this.best;
+      const res = await processCard((s) => frame || s.extractCard(video, guideArea()), { live: true, quick: this.attempts === 0, final: this.attempts >= 2 });
+      if (res !== 'shown') { this.best = null; this.bestSharp = 0; }  // try a fresh frame next time
       if (res === 'shown') { this.doneThumb = this.cardThumb; this.attempts = 0; }
       else if (res === 'missed') { this.attempts++; status('Couldn’t read it yet: hold steady, avoid glare'); }
     },
@@ -1082,14 +1164,18 @@ async function renderScan(token) {
       const result = await identify(scan, cardCanvas, quick);
       if (token !== renderToken) return 'error';
       if (isLive && !result.main && !final) return 'missed';
-      // A quick read can finish before enough shimmer has been seen to tell reverse holo from plain:
-      // keep watching (the loop keeps collecting while busy) until 8 frames, at most 1.2 s more.
+      // Reverse holo or not is told from the shimmer while the card moves. If the card comes as a reverse holo,
+      // ask for a little tilt and keep watching (the loop keeps collecting while busy): ~2 s of frames, at most
+      // 2 s extra. Otherwise a short look is enough.
       if (isLive) {
+        const canBeReverse = (result.main?.card || result.options?.[0]?.card)?.variants?.includes('reverse');
+        const need = canBeReverse ? 14 : 4;
+        if (canBeReverse && live.foil.length < need) status('Tilt the card a little…');
         const t0 = performance.now();
-        while (live.foil.length < 8 && performance.now() - t0 < 1200 && token === renderToken) await new Promise((r) => setTimeout(r, 70));
+        while (live.foil.length < need && performance.now() - t0 < 2000 && token === renderToken) await new Promise((r) => setTimeout(r, 70));
       }
       haptic(25);
-      result.foil = isLive || live.foil.length >= 4 ? scan.foilGuess(live.foil) : null;
+      result.foil = isLive || live.foil.length >= 4 ? scan.foilGuess(live.foil, foilSamples()) : null;
       openScanResult(result, cardCanvas);
       return 'shown';
     } catch (err) {
@@ -1213,13 +1299,12 @@ async function renderScan(token) {
       return etbData.etbForCard(card, set, prefs.set, isPromoSet(set));
     };
     const etbFor = () => (etbChoice !== undefined ? etbChoice || null : current ? autoEtb(current.card, current.set) : null);
-    // Pre-select the finish from the foil shimmer seen while hovering.
+    // Pre-select the finish. Normal vs holo comes from the card itself (its rarity's printing); the only
+    // question is whether it's the reverse holo, which comes from the shimmer seen while hovering.
     const foilVariant = (card) => {
-      const g = result.foil?.guess;
-      if (g === 'reverse' && card.variants.includes('reverse')) return 'reverse';
-      if (g === 'holo' && card.variants.includes('holo')) return 'holo';
-      if (g === 'normal' && card.variants.includes('normal')) return 'normal';
-      return null;
+      const base = card.variants.find((v) => v !== 'reverse') || card.variants[0];
+      if (!card.variants.includes('reverse')) return base;
+      return result.foil?.guess === 'reverse' ? 'reverse' : base;
     };
     const draw = () => {
       if (!current) { drawPicker(); return; }
@@ -1229,8 +1314,8 @@ async function renderScan(token) {
       const etb = etbFor();
       const others = result.options.filter((o) => o.card.id !== card.id).slice(0, 3);
       const f = result.foil;
-      const foilNote = f && f.guess && card.variants.length > 1
-        ? `Shine looks ${f.guess === 'reverse' ? 'like a reverse holo' : f.guess === 'holo' ? 'like a holo' : 'plain (not foil)'} · tap to change`
+      const foilNote = f && f.guess && card.variants.includes('reverse')
+        ? `${f.guess === 'reverse' ? 'Shimmer looks like a reverse holo' : `No reverse-holo shimmer seen: ${VARIANT_LABEL[foilVariant(card)] || ''}`} · tap to change`
         : '';
       sheet.innerHTML = `
         <div class="grabber"></div>
@@ -1254,7 +1339,7 @@ async function renderScan(token) {
         <select class="select" id="scan-etb-pick" style="background:var(--surface-2)">${etbOptions(etb || '')}</select>
         ${others.length ? `<h3 class="section-title">Not this card?</h3><div class="scan-alts">${others.map(altHtml).join('')}</div>` : ''}
         <button class="btn block" id="scan-other" type="button" style="margin-top:10px">${result.set ? 'Not in this set? Search any set' : 'Type the number instead'}</button>
-        ${f ? `<p class="note" style="text-align:center;opacity:.6">shine ${f.body} / ${f.art} · ${f.n} frames</p>` : ''}`;
+        ${f ? `<p class="note" style="text-align:center;opacity:.6">shine ${f.body} / ${f.art} · ${f.n} frames${f.learned ? ` · tuned from your last ${f.learned}` : ''}</p>` : ''}`;
       wire();
       paintDup();
       loadPrice(card);
@@ -1338,6 +1423,8 @@ async function renderScan(token) {
         const v = variant;
         const etb = etbFor();
         const dup = (store.getEntry(card.id)?.q?.[v] || 0) > 0;
+        // Learn from what was confirmed: reverse or not, with the shimmer measured for it.
+        if (result.foil?.score != null && card.variants.includes('reverse')) addFoilSample({ s: result.foil.score, w: result.foil.body, rev: v === 'reverse' });
         store.addScanned(card, set.id, v, { etb, promo: isPromoSet(set) });
         learnSet(set);
         haptic(20);

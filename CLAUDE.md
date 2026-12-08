@@ -53,8 +53,12 @@ a higher-res original would sharpen them.
     so results are kept only if `id` starts with `<setId>-`. Falls back to per-card REST if GraphQL fails.
   - Images: `{image}/low.webp` (grid), `{image}/high.webp` (detail). Logos: `{logo}.webp`. CORS is open (`*`),
     so `crossorigin="anonymous"` works, which the scanner's image hashing will need.
-- **Main vs master set**: main = numeric `localId` ≤ `official`. Everything else (above the total, or lettered like TG01)
-  is master-only. Sets with `official = 0` count every card as main.
+- **Main vs master set**: main = numeric `localId` ≤ `official`. Master set (v0.10.0) = every card in every finish
+  (normal / reverse holo / holo / 1st edition), as collectors count it: Pitch Black (me05) = 84 main, 194 master.
+  Set page counts finish slots (`masterSlots`), tiles show N/R/H pills (filled = owned), the master Missing list
+  is one row per missing card × finish (eBay search adds "reverse holo"). Sets with `official = 0` count every card as main.
+  - TCGdex flags sv/me "Rare" cards as normal + holo + reverse, but they're only printed holo: `variantList` drops
+    `normal` for sv/me Rares (gives Pitch Black 194, not 199). Set cache key `set2:` (cards carry `rarity`).
 - **Collection format** (`schema: 1`): `cards[cardId] = { s, l, q: {variant: qty}, qt: {variant: ms}, promo, etb, pt, t }`.
   `qt`/`pt` = when each quantity / the promo tag last changed; `t` = last change of anything. Entries stay when qty
   hits 0 (tombstone) so removals merge correctly. Merge is field by field: each variant's qty and the promo tag take
@@ -94,6 +98,15 @@ a higher-res original would sharpen them.
     Threshold 0.03 and ratio 1.5 from simulated shimmer only (bench 24/24); the sheet shows "shine body / art" to tune
     on real cards. Pre-selects the variant; the user can tap another. Uploaded photos get no guess.
   - Confirm sheet also shows rarity (from the same cached TCGdex card call as the price; cache key `price2:`).
+- **Camera & finish (v0.10.0)**
+  - Camera asks for 4K; on iPhones it prefers the multi-lens "Back Triple/Dual Wide Camera" (auto-switches to macro
+    up close; the plain wide lens can't focus nearer than ~15 cm). Lens picker (`#cam-lens`, `pa.camId`) and torch
+    button appear only where the phone offers them. The read uses the sharpest still frame seen (`look.sharp`).
+  - Crop stays 630 wide: tried up to 1260 and it caused cross-set misreads (OCR/hash tuned to 630).
+  - Finish: normal vs holo comes from the card's data; only "reverse holo or not" is detected. Shimmer = brightness
+    wobble (vs table) + colour (chroma) wobble per area; score = log(body/art). If the card has a reverse, the
+    scanner says "Tilt the card a little…" and watches ≥14 frames (max +2 s). Every Add of a live scan stores
+    `{s, w, rev}` in `pa.foilSamples` (last 100); with ≥3 reverse and ≥3 not, the cut-off is learned from them.
 - **Duplicates (v0.7.0)**: a duplicate = more than one copy of the same card in the same finish (normal + reverse holo
   of one card are two different cards, as in a master set). Scan sheet: yellow "Duplicate · ×N" flag on the picture,
   banner and "Add duplicate" button, re-checked when the finish is changed; double buzz. Duplicates tab (`#/dupes`):
@@ -175,7 +188,11 @@ a higher-res original would sharpen them.
 - [x] v0.9.0: large titles, home collection summary + value chart, slide transitions, swipe-down sheets, skeletons,
       text size setting. Bench: upload 11/12 auto (was 9/12), live hover 5/5 (also at largest text size).
 
+- [x] v0.10.0: master set by finish (Pitch Black 194), finish pills, per-finish Missing list; camera 4K/macro lens/
+      torch/sharpest frame; reverse-holo detection with tilt prompt and learning from confirmed adds.
+      Bench: live hover 5/5 finish picks; upload 9–11/12 depending on run (v0.9 code gives the same misses here).
+
 ## Next steps
-1. User tests hover scanning with real cards on the iPhone: tune steadiness/contrast thresholds, and the foil thresholds
-   from the "shine" numbers on the sheet (normal vs reverse holo cards).
+1. User tests hover scanning with real cards on the iPhone (lens choice, torch). Reverse-holo detection learns from
+   their confirmed adds; check after ~10 scans whether it picks right.
 2. Confirm sync from the user's devices (no device commits in pokemon-app-data seen yet).

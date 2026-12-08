@@ -76,12 +76,12 @@ async function loadVariants(setId) {
   const prefix = `${setId}-`;
   const map = {};
   for (let page = 1; page <= 20; page++) {
-    const query = `{ cards(filters:{id:${JSON.stringify(prefix)}}, pagination:{page:${page},count:100}) { id variants { normal reverse holo firstEdition } } }`;
+    const query = `{ cards(filters:{id:${JSON.stringify(prefix)}}, pagination:{page:${page},count:100}) { id rarity variants { normal reverse holo firstEdition } } }`;
     const res = await fetch(GQL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query }) });
     if (!res.ok) throw new Error(`GraphQL ${res.status}`);
     const json = await res.json();
     const cards = json?.data?.cards || [];
-    for (const c of cards) if (c && c.id.startsWith(prefix) && c.variants) map[c.id] = c.variants;
+    for (const c of cards) if (c && c.id.startsWith(prefix) && c.variants) map[c.id] = { ...c.variants, rarity: c.rarity || null };
     if (cards.length < 100) break;
   }
   return map;
@@ -90,14 +90,14 @@ async function loadVariants(setId) {
 async function loadVariantsOneByOne(cards) {
   const map = {};
   await mapLimit(cards, 8, async (c) => {
-    try { const full = await getJSON(`${API}/cards/${encodeURIComponent(c.id)}`); if (full.variants) map[c.id] = full.variants; } catch { /* leave unknown */ }
+    try { const full = await getJSON(`${API}/cards/${encodeURIComponent(c.id)}`); if (full.variants) map[c.id] = { ...full.variants, rarity: full.rarity || null }; } catch { /* leave unknown */ }
   });
   return map;
 }
 
-/** One set with its card list and each card's available variants. */
+/** One set with its card list and each card's available variants (finishes) and rarity. */
 export function getSet(setId, opts) {
-  return cached(`set:${setId}`, SET_TTL, async () => {
+  return cached(`set2:${setId}`, SET_TTL, async () => {  // set2: adds rarity + finish clean-up
     const set = await getJSON(`${API}/sets/${encodeURIComponent(setId)}`);
     let variants = {};
     try { variants = await loadVariants(setId); } catch { /* fall back below */ }
@@ -120,7 +120,8 @@ export function getSet(setId, opts) {
         localId: c.localId,
         name: c.name,
         image: c.image || null,
-        variants: variantList(variants[c.id]),
+        rarity: variants[c.id]?.rarity || null,
+        variants: variantList(variants[c.id], set.serie?.id),
       })),
     };
   }, opts);
@@ -129,11 +130,20 @@ export function getSet(setId, opts) {
 const VARIANT_ORDER = ['normal', 'holo', 'reverse', 'firstEdition'];
 export const VARIANT_LABEL = { normal: 'Normal', holo: 'Holo', reverse: 'Reverse holo', firstEdition: '1st edition' };
 
-function variantList(v) {
+/**
+ * The finishes a card is printed in. TCGdex flags some Scarlet & Violet / Mega Evolution rares as also
+ * "normal", but those rares only exist as holo (+ reverse holo): e.g. Pitch Black's master set is 194 with
+ * the fix, 199 without. So for those series a Rare that is holo is not also normal.
+ */
+function variantList(v, serieId) {
   if (!v) return ['normal'];  // unknown: let the user record it as normal
-  const list = VARIANT_ORDER.filter((k) => v[k]);
+  let list = VARIANT_ORDER.filter((k) => v[k]);
+  if ((serieId === 'sv' || serieId === 'me') && v.rarity === 'Rare' && v.holo) list = list.filter((k) => k !== 'normal');
   return list.length ? list : ['normal'];
 }
+
+/** Every finish slot of a set's master set: one per card per finish. */
+export const masterSlots = (set) => set.cards.reduce((n, c) => n + c.variants.length, 0);
 
 export function imageUrl(card, quality = 'low') {
   return card.image ? `${card.image}/${quality}.webp` : null;

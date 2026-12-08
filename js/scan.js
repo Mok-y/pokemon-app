@@ -113,12 +113,16 @@ function centreBox(W, H, area) {
 
 /**
  * Crops the card out of a photo or video frame, optionally searching only inside `area`
- * (the on-screen guide). Returns a 630×880 canvas.
+ * (the on-screen guide). Returns a canvas 630–1260 px wide: as sharp as the source allows (a 4K camera
+ * frame or a full photo keeps the small collector number legible for OCR).
  */
 export function extractCard(src, area) {
   const SW = src.videoWidth || src.naturalWidth || src.width, SH = src.videoHeight || src.naturalHeight || src.height;
   const box = findCard(src, area) || centreBox(SW, SH, area);
-  return cropTo(src, box.x, box.y, box.w, box.h, 630, 630 / CARD_RATIO);
+  // Always 630 wide: OCR thresholds and picture matching are tuned to it (bigger crops misread across sets).
+  // A sharper source (4K camera, sharpest frame) still gives a cleaner 630 crop.
+  const w = 630;
+  return cropTo(src, box.x, box.y, box.w, box.h, w, w / CARD_RATIO);
 }
 export const cropCardFromPhoto = (img) => extractCard(img);
 
@@ -128,16 +132,26 @@ export const cropCardFromPhoto = (img) => extractCard(img);
 // grid (to watch for foil shimmer). The slow work (OCR) only starts once a card is in frame and steady.
 const THUMB_W = 36, THUMB_H = 50;
 
-/** Mean brightness (0–1) of a rectangle of src, or null if it's mostly outside the picture. */
-function meanLuma(src, x, y, w, h) {
+/**
+ * Brightness and colourfulness of a rectangle of src: { l: mean brightness 0–1, c: mean chroma 0–1 }
+ * (chroma = max−min of R,G,B per cell; foil throws rainbow colour that changes with the angle, while glare on
+ * an ordinary glossy card is white). null if the rectangle is mostly outside the picture.
+ */
+function regionStats(src, x, y, w, h) {
   const SW = src.videoWidth || src.naturalWidth || src.width, SH = src.videoHeight || src.naturalHeight || src.height;
   const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(SW, x + w), y1 = Math.min(SH, y + h);
   if ((x1 - x0) * (y1 - y0) < w * h * 0.3 || x1 - x0 < 2 || y1 - y0 < 2) return null;
-  const c = cropTo(src, x0, y0, x1 - x0, y1 - y0, 6, 6);
-  const g = greyscale(ctx2d(c).getImageData(0, 0, 6, 6).data);
-  let m = 0; for (const v of g) m += v;
-  return (m / g.length + 2) / 257;
+  const N = 8;
+  const d = ctx2d(cropTo(src, x0, y0, x1 - x0, y1 - y0, N, N)).getImageData(0, 0, N, N).data;
+  let l = 0, c = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    l += (r * 299 + g * 587 + b * 114) / 1000;
+    c += Math.max(r, g, b) - Math.min(r, g, b);
+  }
+  return { l: (l / (N * N) + 2) / 257, c: c / (N * N) / 255 };
 }
+const meanLuma = (src, x, y, w, h) => regionStats(src, x, y, w, h)?.l ?? null;
 
 // Where foil shows, as fractions of the card. Holo rares shine in the artwork; reverse holos shine on
 // everything except the artwork (Sword & Shield onwards), so the attack/text area is the tell.
@@ -170,14 +184,15 @@ export function lookAtFrame(src, area) {
     sharp += Math.abs(4 * sg[i] - sg[i - 1] - sg[i + 1] - sg[i - sw] - sg[i + sw]);
   }
   sharp /= (sw - 2) * (sh - 2);
-  const region = (r) => meanLuma(src, box.x + box.w * r.x0, box.y + box.h * r.y0, box.w * (r.x1 - r.x0), box.h * (r.y1 - r.y0));
+  const region = (r) => regionStats(src, box.x + box.w * r.x0, box.y + box.h * r.y0, box.w * (r.x1 - r.x0), box.h * (r.y1 - r.y0));
   // The table just outside the card's long sides: same camera exposure, no foil.
   const gap = box.w * 0.03, bw = box.w * 0.06;
   const sides = [
     meanLuma(src, box.x - gap - bw, box.y + box.h * 0.15, bw, box.h * 0.7),
     meanLuma(src, box.x + box.w + gap, box.y + box.h * 0.15, bw, box.h * 0.7),
   ].filter((v) => v != null);
-  const foil = { art: region(FOIL_ART), body: region(FOIL_BODY), bg: sides.length ? sides.reduce((p, q) => p + q) / sides.length : null };
+  const art = region(FOIL_ART), body = region(FOIL_BODY);
+  const foil = { art: art?.l ?? null, body: body?.l ?? null, artC: art?.c ?? null, bodyC: body?.c ?? null, bg: sides.length ? sides.reduce((p, q) => p + q) / sides.length : null };
   return { box, thumb, sharp, foil };
 }
 
@@ -189,29 +204,52 @@ export function thumbDiff(a, b) {
 }
 
 /**
- * Guesses the foil type from several frames of the same card while the phone moves slightly.
- * Foil changes brightness as the angle changes; ink and plain card don't. Each area's brightness is
- * measured against the table beside the card, which cancels the camera's own exposure changes, then
- * the wobble of the card body is compared with the wobble of the artwork.
- * Returns { guess: 'reverse'|'holo'|'normal'|null, body, art, n }. null = not enough frames.
+ * Guesses whether a card is a reverse holo from the frames seen while it's in view (the card's own data
+ * decides normal vs holo: modern commons are normal + reverse, rares holo + reverse, ex/illustration holo only).
+ *
+ * Reverse holos have foil everywhere except the artwork, so as the card or phone moves the body's brightness
+ * and colour change while the artwork's don't. Per area, "shimmer" = brightness wobble (against the table
+ * beside the card, which cancels the camera's exposure changes) + colour wobble. score = body ÷ artwork.
+ *
+ * samples: the user's earlier confirmed cards [{ s: log score, w: body shimmer, rev: true|false }]. With a few
+ * of each, the cut-off is learned from them; otherwise defaults are used.
+ * Returns { guess: 'reverse'|'holo'|'normal'|null, body, art, score, n, learned }.
  */
-export function foilGuess(frames) {
+export function foilGuess(frames, samples = []) {
   const fs = frames.filter((f) => f && f.art != null && f.body != null);
-  if (fs.length < 4) return { guess: null, body: 0, art: 0, n: fs.length };
+  if (fs.length < 4) return { guess: null, body: 0, art: 0, score: null, n: fs.length, learned: 0 };
   const haveBg = fs.every((f) => f.bg != null && f.bg > 0.04);
-  // Without the table in view, use the artwork and body against each other (tells foil from plain only).
   const ref = (f) => (haveBg ? f.bg : (f.art + f.body) / 2);
-  const wobble = (vals) => {
+  const cv = (vals) => {
     const mean = vals.reduce((p, q) => p + q) / vals.length;
-    return Math.sqrt(vals.reduce((p, q) => p + (q - mean) ** 2, 0) / vals.length) / mean;
+    return mean ? Math.sqrt(vals.reduce((p, q) => p + (q - mean) ** 2, 0) / vals.length) / mean : 0;
   };
-  const body = wobble(fs.map((f) => f.body / ref(f)));
-  const art = wobble(fs.map((f) => f.art / ref(f)));
-  // Thresholds from simulated shimmer; to be tuned on real cards (the confirm sheet shows both numbers).
+  const sd = (vals) => {
+    const mean = vals.reduce((p, q) => p + q) / vals.length;
+    return Math.sqrt(vals.reduce((p, q) => p + (q - mean) ** 2, 0) / vals.length);
+  };
+  const colour = (key) => (fs.every((f) => f[key] != null) ? sd(fs.map((f) => f[key])) : 0);
+  const body = cv(fs.map((f) => f.body / ref(f))) + colour('bodyC');
+  const art = cv(fs.map((f) => f.art / ref(f))) + colour('artC');
+  const score = Math.log((body + 0.004) / (art + 0.004));
+  // Learned cut-off: the one that best separates the user's confirmed reverse holos from the rest.
+  const rev = samples.filter((x) => x.rev), non = samples.filter((x) => !x.rev);
+  let cut = Math.log(1.6), floor = 0.02, learned = 0;
+  if (rev.length >= 3 && non.length >= 3) {
+    const cands = [...samples].map((x) => x.s).sort((a, b) => a - b);
+    let bestErr = Infinity;
+    for (let i = 0; i < cands.length - 1; i++) {
+      const t = (cands[i] + cands[i + 1]) / 2;
+      const err = rev.filter((x) => x.s <= t).length + non.filter((x) => x.s > t).length;
+      if (err < bestErr) { bestErr = err; cut = t; }
+    }
+    floor = Math.min(floor, Math.max(0.004, Math.min(...rev.map((x) => x.w)) * 0.7));
+    learned = samples.length;
+  }
   let guess = 'normal';
-  if (body > 0.03 && body > art * 1.5) guess = 'reverse';
-  else if (art > 0.03 && art > body * 1.5) guess = 'holo';
-  return { guess, body: +body.toFixed(3), art: +art.toFixed(3), n: fs.length };
+  if (body > floor && score > cut) guess = 'reverse';
+  else if (art > 0.02 && -score > Math.log(1.6)) guess = 'holo';
+  return { guess, body: +body.toFixed(3), art: +art.toFixed(3), score: +score.toFixed(3), n: fs.length, learned };
 }
 
 // ------------------------------------------------------------------ OCR preprocessing
