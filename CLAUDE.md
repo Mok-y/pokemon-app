@@ -28,6 +28,10 @@ a higher-res original would sharpen them.
 - `js/tcgdex.js`: TCGdex client + IndexedDB cache (series index 1 day, set 7 days, stale data used offline)
 - `js/store.js`: local collection (localStorage `pa.collection`), merge, backup import/export
 - `js/db.js`: tiny IndexedDB key/value wrapper
+- `js/merge.js`: pure merge logic (per card, per variant, promo separately; newest change wins)
+- `js/sync-core.js`: GitHub Contents API read/merge/write with sha + retry on 409 (pure, fetch injected)
+- `js/sync.js`: sync controller: token in localStorage `pa.ghToken`, when to sync, status
+- `tests/sync.test.mjs`: `node --test tests/` runs merge/sync tests against a fake GitHub (14 tests)
 - `js/prices.js`: £ prices (TCGdex card detail pricing × ECB rate), cached 1 day in IndexedDB
 - `tools/make-icons.py`: builds icons (square for iOS, rounded/transparent for PC/Android, maskable) and iPhone splash screens
 
@@ -43,9 +47,16 @@ a higher-res original would sharpen them.
     so `crossorigin="anonymous"` works, which the scanner's image hashing will need.
 - **Main vs master set**: main = numeric `localId` ≤ `official`. Everything else (above the total, or lettered like TG01)
   is master-only. Sets with `official = 0` count every card as main.
-- **Collection format** (`schema: 1`): `cards[cardId] = { s: setId, l: localId, q: {variant: qty}, promo, etb, t }`.
-  `t` = last-change ms. Entries stay when qty hits 0 (tombstone) so removals merge correctly.
-  Merge = per card, newest `t` wins; never drops a card.
+- **Collection format** (`schema: 1`): `cards[cardId] = { s, l, q: {variant: qty}, qt: {variant: ms}, promo, etb, pt, t }`.
+  `qt`/`pt` = when each quantity / the promo tag last changed; `t` = last change of anything. Entries stay when qty
+  hits 0 (tombstone) so removals merge correctly. Merge is field by field: each variant's qty and the promo tag take
+  the newest change, so edits to different variants on two devices both survive. Old entries without qt/pt use `t`.
+- **Sync (v0.4.0)**: read contents (sha) → merge local+remote → PUT with sha only if remote needs changes → on 409/422
+  re-read and retry (4 tries). Never overwrites: a corrupt/foreign remote file stops sync with an error, nothing written.
+  Offline queue = `pa.dirty` flag + full merge (no op log needed). Triggers: 2.5 s after an edit, app start, `online`,
+  returning to the app (if dirty or >20 s since last sync), Sync now. Edits made mid-sync are folded in and re-synced.
+  Files >1 MB are read via the git blobs API. Verified live 2026-12-08 against pokemon-app-data via the gh CLI
+  (upload, second-device pull, 409 on stale sha, 422 without sha, CORS `*`); repo reset to empty afterwards.
 - **Promo tag**: per card `promo: true` + optional `etb: <setId>` ("which ETB" = which set's Elite Trainer Box).
 - **eBay link** (stage 3): `https://www.ebay.co.uk/sch/i.html?_nkw={name}+{number}/{total}&LH_BIN=1&LH_PrefLoc=1&_sop=15`.
   Verified in a real browser: results page shows Buy It Now, "UK Only" and "Lowest price + P&P" applied (curl gets 403).
@@ -72,10 +83,11 @@ a higher-res original would sharpen them.
       cost to complete, Copy list (clipboard) and Share (iOS share sheet). Card sheet has eBay button.
 - [x] Prices (v0.3.0): per-variant £ on card sheet, set value + missing count on set page, collection value in Settings.
       Still to do: price on the scan confirm screen (stage 5).
-- [ ] Stage 4: sync with pokemon-app-data (Contents API, sha-based writes, offline queue, merge on conflict), token setup
+- [x] Stage 4 (v0.4.0): sync built and tested (unit tests, live API round trip, in-page fake GitHub for UI: connect,
+      auto-upload, offline queue, conflict merge, bad/expired token). Waiting for the user to create their token.
 - [ ] Stage 5: scanning (ETB mode OCR → image-hash fallback → any-set mode). ETB mode auto-records which ETB (set) each
       scanned card came from, and shows its price on the confirm screen.
 
 ## Next steps
-1. User tests stage 3 + prices on iPhone and PC.
-2. Stage 4: sync (walk user through creating the fine-grained token).
+1. User creates the fine-grained token, connects iPhone and PC, tests sync.
+2. Stage 5: scanning (ETB mode first).

@@ -2,8 +2,10 @@ import { getSeriesIndex, getSet, imageUrl, logoUrl, isMainSet, displayNumber, VA
 import * as store from './store.js';
 import { kvClear } from './db.js';
 import { getPrice, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
+import * as sync from './sync.js';
+import { REPO } from './sync-core.js';
 
-const APP_VERSION = '0.3.2';
+const APP_VERSION = '0.4.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -38,11 +40,19 @@ export function toast(msg) {
   toastTimer = setTimeout(() => (el.hidden = true), 2200);
 }
 
-function updateNetStatus() {
-  $('#status').textContent = navigator.onLine ? '' : 'Offline';
+/** Header status: offline / syncing / sync problem (tap to open Settings). */
+function renderStatus(s = sync.getState()) {
+  const el = $('#status');
+  el.textContent = !navigator.onLine ? 'Offline'
+    : s.phase === 'syncing' ? 'Syncing…'
+    : s.phase === 'offline' ? 'Not synced yet'
+    : s.phase === 'error' ? 'Sync problem'
+    : '';
+  el.classList.toggle('status-error', s.phase === 'error');
+  el.onclick = s.phase === 'error' ? () => (location.hash = '#/settings') : null;
 }
-addEventListener('online', updateNetStatus);
-addEventListener('offline', updateNetStatus);
+addEventListener('online', () => renderStatus());
+addEventListener('offline', () => renderStatus());
 
 // ---------------------------------------------------------------- router
 const scrollMemory = {};
@@ -118,6 +128,7 @@ async function renderSets(token) {
   draw();
   search.addEventListener('input', draw);
   restoreScroll();
+  const unsub = store.subscribe(() => { if (token !== renderToken) { unsub(); return; } draw(); });
 }
 
 // ---------------------------------------------------------------- set page
@@ -554,7 +565,7 @@ function renderSettings() {
     </div>
 
     <h2 class="section-title">Sync</h2>
-    <div class="group"><div class="row"><span class="row-main"><span class="row-title">GitHub sync</span><span class="row-sub">Coming in stage 4. Your collection is saved on this device for now.</span></span></div></div>
+    <div id="sync-section"></div>
 
     <h2 class="section-title">Backup</h2>
     <div class="stack">
@@ -573,6 +584,7 @@ function renderSettings() {
 
   const settingsToken = renderToken;
   showValue(ownedItems(), $('#col-value'), $('#col-value-note'), () => settingsToken === renderToken);
+  drawSyncSection(settingsToken);
 
   $('#export').onclick = () => {
     const blob = new Blob([store.exportBackup()], { type: 'application/json' });
@@ -604,8 +616,78 @@ function renderSettings() {
   };
 }
 
+function timeAgo(ms) {
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 45) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  const d = new Date(ms);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? `today at ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
+    : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function drawSyncSection(token) {
+  const box = $('#sync-section');
+  if (!box) return;
+  if (!sync.hasToken()) {
+    box.innerHTML = `
+      <div class="group" style="padding:14px">
+        <div class="row-title" style="margin-bottom:4px">Keep iPhone and PC in step</div>
+        <p class="note" style="padding:0 0 10px">Your collection is saved to your private <b>${esc(REPO.repo)}</b> repository on GitHub.
+          Paste a fine-grained token that can only read and write that one repository. It stays on this device.</p>
+        <div class="stack">
+          <input class="input" id="gh-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" style="background:var(--surface-2)">
+          <button class="btn primary block" id="connect" type="button">Connect</button>
+          <a class="btn block" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create a token on GitHub</a>
+        </div>
+        <p class="note" id="sync-error" style="color:var(--danger);padding:8px 0 0" hidden></p>
+      </div>`;
+    $('#connect').onclick = async () => {
+      const btn = $('#connect');
+      const err = $('#sync-error');
+      btn.disabled = true; btn.textContent = 'Checking…'; err.hidden = true;
+      try {
+        await sync.connect($('#gh-token').value);
+        toast('Sync connected');
+        if (token === renderToken) drawSyncSection(token);
+      } catch (e) {
+        err.textContent = e.message || 'Couldn’t connect.';
+        err.hidden = false;
+        btn.disabled = false; btn.textContent = 'Connect';
+      }
+    };
+    return;
+  }
+  box.innerHTML = `
+    <div class="group">
+      <div class="row"><span class="row-main"><span class="row-title">GitHub sync on</span><span class="row-sub" id="sync-line"></span></span></div>
+    </div>
+    <div class="stack" style="margin-top:10px">
+      <button class="btn block" id="sync-now" type="button">Sync now</button>
+      <button class="btn block danger" id="disconnect" type="button">Disconnect this device</button>
+      <p class="note">Disconnecting removes the token from this device only. Your cards stay here and in GitHub.</p>
+    </div>`;
+  const line = $('#sync-line');
+  const unsub = sync.onStatus((s) => {
+    if (token !== renderToken || !document.body.contains(line)) { queueMicrotask(() => unsub()); return; }
+    const when = s.lastSync ? `Last synced ${timeAgo(s.lastSync)}` : 'Not synced yet';
+    line.textContent = s.phase === 'syncing' ? 'Syncing…'
+      : s.phase === 'error' ? s.message
+      : s.phase === 'offline' ? `${s.pending ? 'Changes waiting. ' : ''}${s.message}`
+      : `${when}${s.pending ? ' · changes waiting' : ''}`;
+    line.style.color = s.phase === 'error' ? 'var(--danger)' : '';
+  });
+  $('#sync-now').onclick = () => sync.syncNow({ notify: toast, manual: true });
+  $('#disconnect').onclick = () => {
+    if (!confirm('Disconnect sync on this device? Your cards stay on this device and in GitHub.')) return;
+    sync.disconnect();
+    drawSyncSection(token);
+  };
+}
+
 // ---------------------------------------------------------------- start
-updateNetStatus();
+sync.onStatus(renderStatus);
+sync.startSync(toast);
 route();
 navigator.storage?.persist?.().catch(() => {});
 

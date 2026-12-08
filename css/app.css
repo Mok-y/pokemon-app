@@ -289,3 +289,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 
 .note { font-size: 13px; color: var(--text-2); padding: 8px 4px; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+
+/* ---------- Sync status ---------- */
+.topbar-status.status-error { color: var(--danger); }
+.btn:disabled { opacity: 0.5; }

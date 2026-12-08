@@ -1,11 +1,11 @@
 // Service worker: app shell offline, TCGdex card images cached on first view.
 // Bump VERSION on every deploy so phones pick up the new files.
-const VERSION = 'v0.3.2';
+const VERSION = 'v0.4.0';
 const SHELL = `pa-shell-${VERSION}`;
 const IMAGES = 'pa-images-v1';
 const SHELL_FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/db.js', 'js/store.js', 'js/tcgdex.js', 'js/prices.js',
+  'js/app.js', 'js/db.js', 'js/store.js', 'js/tcgdex.js', 'js/prices.js', 'js/merge.js', 'js/sync.js', 'js/sync-core.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/favicon-32.png',
 ];
 
