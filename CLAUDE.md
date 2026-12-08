@@ -24,7 +24,7 @@ a higher-res original would sharpen them.
   **Bump `VERSION` on every deploy**, and add any new file to `SHELL_FILES`. The page reloads itself once when a new
   service worker takes over (`controllerchange`) and checks for updates on `visibilitychange`, so phones update on next open.
 - `css/app.css`: black/graphite monochrome iOS styling
-- `js/app.js`: hash router (`#/`, `#/set/:id`, `#/scan`, `#/settings`), views, card sheet
+- `js/app.js`: hash router (`#/`, `#/set/:id`, `#/missing/:id`, `#/scan`, `#/dupes`, `#/settings`), views, card sheet
 - `js/tcgdex.js`: TCGdex client + IndexedDB cache (series index 1 day, set 7 days, stale data used offline)
 - `js/store.js`: local collection (localStorage `pa.collection`), merge, backup import/export
 - `js/db.js`: tiny IndexedDB key/value wrapper
@@ -92,6 +92,11 @@ a higher-res original would sharpen them.
     Threshold 0.03 and ratio 1.5 from simulated shimmer only (bench 24/24); the sheet shows "shine body / art" to tune
     on real cards. Pre-selects the variant; the user can tap another. Uploaded photos get no guess.
   - Confirm sheet also shows rarity (from the same cached TCGdex card call as the price; cache key `price2:`).
+- **Duplicates (v0.7.0)**: a duplicate = more than one copy of the same card in the same finish (normal + reverse holo
+  of one card are two different cards, as in a master set). Scan sheet: yellow "Duplicate · ×N" flag on the picture,
+  banner and "Add duplicate" button, re-checked when the finish is changed; double buzz. Duplicates tab (`#/dupes`):
+  spare copies (qty − 1 per finish), their £ value, by set or by price, −1 button (traded/sold, with Undo),
+  Copy trade list / Share. Sort remembered in `pa.dupSort`.
 - **ETB catalogue (researched 2026-12-08)**: Bulbapedia's Elite Trainer Box table read in a browser (it 403s fetch
   tools); every promo id/name then checked against TCGdex. XY and most SM/SwSh main-set boxes have no promo; every
   SV/ME box has one (Pokémon Center boxes: same number, stamped). Split boxes: sv01 014/013, sv04 065/066, sv05 097/098,
@@ -134,6 +139,7 @@ a higher-res original would sharpen them.
 
 - [x] v0.6.0: hover scanning (no shutter), automatic ETB from the catalogue, box promo by picture, reverse holo /
       holo guess from foil shimmer, rarity on the confirm sheet.
+- [x] v0.7.0: duplicate warning on scan, Duplicates tab (spares, value, trade list, −1).
 
 ## Next steps
 1. User tests hover scanning with real cards on the iPhone: tune steadiness/contrast thresholds, and the foil thresholds

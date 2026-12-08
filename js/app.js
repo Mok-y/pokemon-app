@@ -5,7 +5,7 @@ import { getPrice, getRarity, peekPrice, priceMany, defaultVariant, formatGBP, g
 import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.7.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -71,6 +71,7 @@ function route() {
   if (page === 'set' && arg) { setActiveTab('sets'); renderSet(decodeURIComponent(arg), token); }
   else if (page === 'missing' && arg) { setActiveTab('sets'); renderMissing(decodeURIComponent(arg), token); }
   else if (page === 'scan') { setActiveTab('scan'); renderScan(token); }
+  else if (page === 'dupes') { setActiveTab('dupes'); renderDupes(token); }
   else if (page === 'settings') { setActiveTab('settings'); renderSettings(); }
   else { setActiveTab('sets'); renderSets(token); }
 }
@@ -282,6 +283,20 @@ function ownedItems(setId) {
   return items;
 }
 
+/** "1 Normal, 2 Reverse Holo" for an entry's owned finishes. */
+function ownedList(e) {
+  return Object.entries(e?.q || {}).filter(([, n]) => n > 0).map(([v, n]) => `${n} ${VARIANT_LABEL[v] || v}`).join(', ');
+}
+
+/** Spare copies: anything above one per card per finish, as { cardId, setId, localId, variant, spare, qty }. */
+function duplicateItems() {
+  const items = [];
+  for (const [cardId, e] of Object.entries(store.getCollection().cards)) {
+    for (const [variant, qty] of Object.entries(e.q || {})) if (qty > 1) items.push({ cardId, setId: e.s, localId: e.l, variant, qty, spare: qty - 1 });
+  }
+  return items;
+}
+
 /** Fills valueEl with the £ total of items, filling in as prices load. alive() stops stale updates. */
 async function showValue(items, valueEl, noteEl, alive) {
   if (!items.length) { valueEl.textContent = formatGBP(0); noteEl.textContent = 'Add cards to see their value'; return; }
@@ -436,6 +451,150 @@ async function renderMissing(setId, token) {
   if (canShare) $('#share').onclick = () => navigator.share({ title: `Missing from ${set.name}`, text: listText() }).catch(() => {});
 
   draw();
+  const unsub = store.subscribe(() => { if (token !== renderToken) { unsub(); return; } draw(); });
+}
+
+// ---------------------------------------------------------------- duplicates
+async function renderDupes(token) {
+  setTitle('Duplicates');
+  view.innerHTML = '<div class="spinner"></div>';
+  if (!seriesCache) { try { seriesCache = await getSeriesIndex(); } catch { /* order by name instead */ } }
+  if (token !== renderToken) return;
+  const setOrder = new Map();
+  (seriesCache || []).forEach((s) => s.sets.forEach((x) => setOrder.set(x.id, setOrder.size)));
+  const sets = new Map();     // setId -> set detail (names, images)
+  const prices = new Map();   // cardId|variant -> { gbp }
+  const state = { sort: localStorage.getItem('pa.dupSort') || 'set' };
+  const canShare = !!navigator.share;
+  view.innerHTML = `
+    <div class="stats" style="margin-bottom:12px">
+      <div class="stat"><div class="stat-label">Spare copies</div><div class="stat-value" id="d-count">—</div><div class="note" id="d-cards" style="padding:2px 0 0"></div></div>
+      <div class="stat"><div class="stat-label">Spares worth</div><div class="stat-value" id="d-value">—</div><div class="note" id="d-note" style="padding:2px 0 0"></div></div>
+    </div>
+    <div class="toolbar">
+      <div class="segmented" id="d-sort" role="group" aria-label="Sort">
+        <button type="button" data-v="set">By set</button>
+        <button type="button" data-v="price">By price</button>
+      </div>
+      <div class="toolbar-row">
+        <button class="btn" id="d-copy" type="button" style="flex:1">Copy trade list</button>
+        ${canShare ? '<button class="btn" id="d-share" type="button" style="flex:1">Share</button>' : ''}
+      </div>
+    </div>
+    <div id="d-list"><div class="spinner"></div></div>
+    <p class="note">A duplicate is a second copy of the same card in the same finish. A reverse holo of a card you have as normal counts as a different card.</p>`;
+  const list = $('#d-list');
+  const key = (it) => `${it.cardId}|${it.variant}`;
+  const cardOf = (it) => sets.get(it.setId)?.cards.find((c) => c.id === it.cardId);
+  const priceOf = (it) => prices.get(key(it))?.gbp;
+
+  async function loadSets(items) {
+    const ids = [...new Set(items.map((it) => it.setId))].filter((id) => !sets.has(id));
+    await Promise.all(ids.map(async (id) => { try { sets.set(id, await getSet(id)); } catch { /* shown by id */ } }));
+  }
+
+  function rowHtml(it) {
+    const c = cardOf(it), set = sets.get(it.setId);
+    const img = c && imageUrl(c, 'low');
+    const p = prices.get(key(it));
+    return `
+      <div class="row miss-row" data-key="${esc(key(it))}">
+        <button type="button" class="miss-open" aria-label="Open ${esc(c?.name || it.cardId)}">
+          <span class="thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" crossorigin="anonymous">` : ''}</span>
+          <span class="row-main">
+            <span class="row-title">${esc(c?.name || it.cardId)}</span>
+            <span class="row-sub">${esc(c && set ? displayNumber(c, set) : it.localId)} · ${esc(VARIANT_LABEL[it.variant] || it.variant)}</span>
+          </span>
+          <span class="dup-count">×${it.spare}<small>spare</small></span>
+          <span class="price" data-price="${esc(key(it))}">${p ? (p.gbp != null ? formatGBP(p.gbp) : '—') : '…'}</span>
+        </button>
+        <button type="button" class="btn ebay dup-minus" aria-label="Remove one copy (traded or sold)">−1</button>
+      </div>`;
+  }
+
+  function sorted(items) {
+    if (state.sort === 'price') return [...items].sort((a, b) => (priceOf(b) ?? -1) - (priceOf(a) ?? -1));
+    return [...items].sort((a, b) => (setOrder.get(a.setId) ?? 1e9) - (setOrder.get(b.setId) ?? 1e9) || a.setId.localeCompare(b.setId)
+      || (parseInt(a.localId, 10) || 0) - (parseInt(b.localId, 10) || 0) || a.variant.localeCompare(b.variant));
+  }
+
+  function drawTotals(items) {
+    const spare = items.reduce((n, it) => n + it.spare, 0);
+    $('#d-count').textContent = spare;
+    $('#d-cards').textContent = items.length ? `${items.length} card${items.length === 1 ? '' : 's'}` : '';
+    let total = 0, known = 0;
+    for (const it of items) { if (prices.has(key(it))) known++; const g = priceOf(it); if (g != null) total += g * it.spare; }
+    $('#d-value').textContent = items.length ? `≈ ${formatGBP(total)}` : formatGBP(0);
+    $('#d-note').textContent = known < items.length ? `Pricing ${known} of ${items.length}…` : items.length ? 'Market prices' : '';
+  }
+
+  async function draw() {
+    for (const b of $('#d-sort').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === state.sort));
+    const items = duplicateItems();
+    await loadSets(items);
+    if (token !== renderToken) return;
+    const rows = sorted(items);
+    if (!rows.length) list.innerHTML = '<div class="empty">No duplicates yet. When you scan or add a card you already have in the same finish, it shows up here.</div>';
+    else if (state.sort === 'set') {
+      const html = [];
+      let cur = null;
+      for (const it of rows) {
+        if (it.setId !== cur) { if (cur) html.push('</div>'); cur = it.setId; html.push(`<h2 class="section-title">${esc(sets.get(cur)?.name || cur)}</h2><div class="group">`); }
+        html.push(rowHtml(it));
+      }
+      html.push('</div>');
+      list.innerHTML = html.join('');
+    } else list.innerHTML = `<div class="group">${rows.map(rowHtml).join('')}</div>`;
+    drawTotals(items);
+    loadPrices(items);
+  }
+
+  let loading = false;
+  async function loadPrices(items) {
+    const todo = items.filter((it) => !prices.has(key(it)));
+    if (!todo.length || loading) return;
+    loading = true;
+    await priceMany(todo.map((it) => ({ cardId: it.cardId, variant: it.variant, key: key(it) })), (it, p) => {
+      if (token !== renderToken) return;
+      prices.set(it.key, p);
+      const el = list.querySelector(`[data-price="${CSS.escape(it.key)}"]`);
+      if (el) el.textContent = p.gbp != null ? formatGBP(p.gbp) : '—';
+      drawTotals(duplicateItems());
+    });
+    loading = false;
+    if (token === renderToken && state.sort === 'price') draw();
+  }
+
+  $('#d-sort').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.sort = b.dataset.v; localStorage.setItem('pa.dupSort', state.sort); draw();
+  });
+  list.addEventListener('click', (e) => {
+    const row = e.target.closest('.miss-row'); if (!row) return;
+    const it = duplicateItems().find((x) => key(x) === row.dataset.key); if (!it) return;
+    const c = cardOf(it), set = sets.get(it.setId);
+    if (e.target.closest('.dup-minus')) {
+      const card = c || { id: it.cardId, localId: it.localId };
+      store.removeOne(card, it.setId, it.variant);
+      toast(`Removed one ${c?.name || it.cardId}`, { label: 'Undo', run: () => store.addScanned(card, it.setId, it.variant) });
+    } else if (c && set) openCardSheet(c, set);
+  });
+
+  function listText() {
+    const lines = sorted(duplicateItems()).map((it) => {
+      const c = cardOf(it), set = sets.get(it.setId), g = priceOf(it);
+      return `${it.spare}× ${c?.name || it.cardId} ${c && set ? displayNumber(c, set) : it.localId} ${set ? `(${set.name})` : ''} ${VARIANT_LABEL[it.variant] || it.variant}${g != null ? ` ≈ ${formatGBP(g)}` : ''}`.replace(/\s+/g, ' ').trim();
+    });
+    return `My duplicates (${lines.length})\n${lines.join('\n')}`;
+  }
+  $('#d-copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(listText()); toast('Trade list copied'); }
+    catch { toast('Couldn’t copy. Try Share instead.'); }
+  };
+  if (canShare) $('#d-share').onclick = () => navigator.share({ title: 'My duplicates', text: listText() }).catch(() => {});
+
+  await draw();
+  restoreScroll();
   const unsub = store.subscribe(() => { if (token !== renderToken) { unsub(); return; } draw(); });
 }
 
@@ -865,7 +1024,6 @@ async function renderScan(token) {
       const { card, set } = current;
       const guessed = foilVariant(card);
       variant = variant && card.variants.includes(variant) ? variant : guessed || card.variants[0];
-      const owned = store.totalQty(store.getEntry(card.id));
       const etb = etbFor();
       const others = result.options.filter((o) => o.card.id !== card.id).slice(0, 3);
       const f = result.foil;
@@ -881,8 +1039,9 @@ async function renderScan(token) {
           <div class="sheet-sub">${esc(displayNumber(card, set))} · ${esc(set.name)}</div>
           <div class="sheet-sub" id="scan-rarity"></div>
           <div class="scan-price" id="scan-price">…</div>
-          <div class="sheet-sub">${owned ? `You have ${owned}` : 'New for your collection'}${result.how === 'image' ? ' · matched by picture' : result.how === 'promo' && current === result.main ? ' · this box’s promo' : ''}</div>
+          ${result.how === 'image' || (result.how === 'promo' && current === result.main) ? `<div class="sheet-sub">${result.how === 'image' ? 'Matched by picture' : 'This box’s promo'}</div>` : ''}
         </div>
+        <div id="scan-dup"></div>
         ${card.variants.length > 1 ? `
           <div class="segmented" id="scan-variant" style="margin-top:14px">
             ${card.variants.map((v) => `<button type="button" data-v="${v}" aria-pressed="${v === variant}">${VARIANT_LABEL[v] || v}</button>`).join('')}
@@ -894,8 +1053,29 @@ async function renderScan(token) {
         <button class="btn block" id="scan-other" type="button" style="margin-top:10px">${result.set ? 'Not in this set? Search any set' : 'Type the number instead'}</button>
         ${f ? `<p class="note" style="text-align:center;opacity:.6">shine ${f.body} / ${f.art} · ${f.n} frames</p>` : ''}`;
       wire();
+      paintDup();
       loadPrice(card);
       loadRarity(card);
+    };
+    // Duplicate check: per finish (a reverse holo of a card you have as normal is new, not a duplicate).
+    const paintDup = () => {
+      const el = $('#scan-dup', sheet);
+      if (!el || !current) return;
+      const e = store.getEntry(current.card.id);
+      const have = e?.q?.[variant] || 0;
+      const owned = store.totalQty(e);
+      const label = VARIANT_LABEL[variant] || variant;
+      el.innerHTML = have
+        ? `<div class="dup-banner"><b>Duplicate</b><span>You already have ${have} ${esc(label)}. This would be copy ${have + 1}.</span></div>`
+        : owned
+          ? `<p class="sheet-sub" style="text-align:center">You have this card as ${esc(ownedList(e))}. ${esc(label)} is new.</p>`
+          : '<p class="sheet-sub" style="text-align:center">New for your collection</p>';
+      const pic = $('.sheet-img', sheet);
+      $('.dup-flag', sheet)?.remove();
+      if (have && pic) pic.insertAdjacentHTML('beforeend', `<span class="dup-flag">Duplicate · ×${have + 1}</span>`);
+      const add = $('#scan-add', sheet);
+      if (add) { add.textContent = have ? 'Add duplicate' : 'Add to collection'; add.classList.toggle('dup', !!have); }
+      if (have && !result.buzzed) { result.buzzed = true; navigator.vibrate?.([40, 80, 40]); }
     };
     const altHtml = (o) => `
       <button type="button" class="scan-alt" data-id="${esc(o.card.id)}">
@@ -944,7 +1124,7 @@ async function renderScan(token) {
         b.onclick = () => { const o = result.options.find((x) => x.card.id === b.dataset.id); if (o) { current = o; variant = null; etbChoice = undefined; draw(); } };
       }
       const vs = $('#scan-variant', sheet);
-      if (vs) vs.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; variant = b.dataset.v; for (const x of vs.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b)); loadPrice(current.card); };
+      if (vs) vs.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; variant = b.dataset.v; for (const x of vs.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b)); paintDup(); loadPrice(current.card); };
       const pick = $('#scan-etb-pick', sheet);
       if (pick) pick.onchange = (e) => { etbChoice = e.target.value; };
       const add = $('#scan-add', sheet);
@@ -952,11 +1132,12 @@ async function renderScan(token) {
         const { card, set } = current;
         const v = variant;
         const etb = etbFor();
+        const dup = (store.getEntry(card.id)?.q?.[v] || 0) > 0;
         store.addScanned(card, set.id, v, { etb, promo: isPromoSet(set) });
         learnSet(set);
         navigator.vibrate?.(20);
         closeSheet();
-        toast(`Added ${card.name} ${displayNumber(card, set)}${v !== 'normal' ? ` (${VARIANT_LABEL[v]})` : ''}${etb ? ` · ${setName(etb)} ETB` : ''}`,
+        toast(`${dup ? 'Added duplicate:' : 'Added'} ${card.name} ${displayNumber(card, set)}${v !== 'normal' ? ` (${VARIANT_LABEL[v]})` : ''}${etb ? ` · ${setName(etb)} ETB` : ''}`,
           { label: 'Undo', run: () => { store.removeOne(card, set.id, v); toast('Removed'); } });
       };
       const other = $('#scan-other', sheet);
