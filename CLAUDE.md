@@ -5,7 +5,7 @@ Private, single-user Pokémon TCG collection tracker. Static PWA on GitHub Pages
 
 ## Repos
 - `pokemon-app` (public): this code, served by GitHub Pages. Never commit secrets or collection data here.
-- `pokemon-app-data` (private): only `collection.json`, read/written by the app through the GitHub Contents API
+- `pokemon-app-data` (private, created with an empty `{"schema":1,"cards":{}}`): only `collection.json`, read/written by the app through the GitHub Contents API
   with a fine-grained token (Contents: read & write, that repo only). The token is typed into the app once per
   device and kept in localStorage. It is never in this repo.
 
@@ -48,7 +48,7 @@ Icons/splash screens: `node tools/make-icons.mjs` regenerates everything in `ico
 
 ## Progress
 - [x] Stage 1 (local): git, scaffold, icons/splash, manifest, service worker, CLAUDE.md
-- [ ] Stage 1 (remote): create repos, enable Pages, push. **Waiting on user confirmation.**
+- [x] Stage 1 (remote): repos created under Mok-y (2026-12-08), Pages on `main` / root, `.nojekyll`. Live: https://mok-y.github.io/pokemon-app/
 - [x] Stage 2: sets by series with logos and progress; set page with main/master stats, grid owned/missing,
       search by name or number, All/Owned/Missing filter, card sheet with per-variant quantities, promo + ETB tag,
       backup export/import (merge). Tested locally in a 375px viewport: add/remove, variants, secret rares,
@@ -58,5 +58,5 @@ Icons/splash screens: `node tools/make-icons.mjs` regenerates everything in `ico
 - [ ] Stage 5: scanning (ETB mode OCR → image-hash fallback → any-set mode)
 
 ## Next steps
-1. User confirms → `gh repo create pokemon-app --public`, `gh repo create pokemon-app-data --private`, push, enable Pages.
+1. User tests stage 2 on iPhone and PC.
 2. Stage 3.
