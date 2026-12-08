@@ -89,13 +89,13 @@ export function replaceCollection(next) {
 }
 
 export function exportBackup() {
-  return JSON.stringify({ app: 'Pokemon App', exportedAt: new Date().toISOString(), ...col }, null, 2);
+  return JSON.stringify({ app: 'MOKDEX', exportedAt: new Date().toISOString(), ...col }, null, 2);
 }
 
 /** Merges a backup into the current collection. Returns how many entries changed. */
 export function importBackup(text) {
   const data = JSON.parse(text);
-  if (!data || data.schema !== 1 || typeof data.cards !== 'object') throw new Error('Not a Pokemon App backup file.');
+  if (!data || data.schema !== 1 || typeof data.cards !== 'object') throw new Error('Not a MOKDEX backup file.');
   const before = JSON.stringify(col.cards);
   const merged = mergeCollections(col, data);
   let changed = 0;

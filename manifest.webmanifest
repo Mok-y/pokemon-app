@@ -1,6 +1,6 @@
 {
-  "name": "Pokemon App",
-  "short_name": "Pokemon App",
+  "name": "MOKDEX",
+  "short_name": "MOKDEX",
   "description": "Private Pokémon TCG collection tracker.",
   "lang": "en-GB",
   "start_url": "./",

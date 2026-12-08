@@ -2,7 +2,7 @@ import { getSeriesIndex, getSet, imageUrl, logoUrl, isMainSet, displayNumber, VA
 import * as store from './store.js';
 import { kvClear } from './db.js';
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.2';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -20,7 +20,7 @@ let seriesCache = null;
 function setTitle(text, { back = false } = {}) {
   titleEl.textContent = text;
   backBtn.hidden = !back;
-  document.title = text === 'Pokemon App' ? 'Pokemon App' : `${text} · Pokemon App`;
+  document.title = text === 'MOKDEX' ? 'MOKDEX' : `${text} · MOKDEX`;
 }
 backBtn.addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
 
@@ -67,7 +67,7 @@ function restoreScroll() {
 
 // ---------------------------------------------------------------- sets list
 async function renderSets(token) {
-  setTitle('Pokemon App');
+  setTitle('MOKDEX');
   view.innerHTML = `
     <div class="toolbar"><input class="input" id="set-search" type="search" placeholder="Search sets" autocomplete="off" enterkeyhint="search"></div>
     <div id="sets-body"><div class="spinner"></div></div>`;
@@ -361,13 +361,13 @@ function renderSettings() {
       <button class="btn block" id="refresh" type="button">Refresh card data</button>
       <p class="note">Set lists and card details come from TCGdex and are saved on this device. Refresh if a new set is missing.</p>
     </div>
-    <p class="note" style="text-align:center;margin-top:28px">Pokemon App ${APP_VERSION}</p>`;
+    <p class="note" style="text-align:center;margin-top:28px">MOKDEX ${APP_VERSION}</p>`;
 
   $('#export').onclick = () => {
     const blob = new Blob([store.exportBackup()], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `pokemon-app-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `mokdex-backup-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.append(a);
     a.click();
     a.remove();

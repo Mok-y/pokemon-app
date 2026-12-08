@@ -1,5 +1,6 @@
-# Pokemon App
+# MOKDEX
 
+App name: **MOKDEX** (renamed from "Pokemon App" on 2026-12-08; repos and URL kept as `pokemon-app`).
 Private, single-user Pokémon TCG collection tracker. Static PWA on GitHub Pages. UK, British English, £.
 £0 running cost: no paid APIs, no AI/vision keys, no servers, no build step.
 
@@ -11,11 +12,13 @@ Private, single-user Pokémon TCG collection tracker. Static PWA on GitHub Pages
 
 ## Run locally
 `python -m http.server 8765` then open http://localhost:8765 (or the `pokemon-app` entry in `.claude/launch.json`).
-Icons/splash screens: `node tools/make-icons.mjs` regenerates everything in `icons/`.
+Icons/splash screens: `python tools/make-icons.py` (needs Pillow) rebuilds everything in `icons/` from the user's logo
+`assets/mokdex-logo-source.png` (icon square + MOKDEX wordmark). Source is ~370px, so icons above that are upscaled;
+a higher-res original would sharpen them.
 
 ## Structure
 - `index.html`: shell, iOS meta tags, splash screen links
-- `manifest.webmanifest`: name "Pokemon App", standalone, black
+- `manifest.webmanifest`: name "MOKDEX", standalone, black
 - `sw.js`: service worker. App files: stale-while-revalidate. `assets.tcgdex.net` images/logos: cache-first, kept.
   **Bump `VERSION` on every deploy**, and add any new file to `SHELL_FILES`.
 - `css/app.css`: black/graphite monochrome iOS styling
@@ -23,7 +26,7 @@ Icons/splash screens: `node tools/make-icons.mjs` regenerates everything in `ico
 - `js/tcgdex.js`: TCGdex client + IndexedDB cache (series index 1 day, set 7 days, stale data used offline)
 - `js/store.js`: local collection (localStorage `pa.collection`), merge, backup import/export
 - `js/db.js`: tiny IndexedDB key/value wrapper
-- `tools/make-icons.mjs`: dependency-free PNG generator for icons and iPhone splash screens
+- `tools/make-icons.py`: builds icons (square for iOS, rounded/transparent for PC/Android, maskable) and iPhone splash screens
 
 ## Decisions
 - **TCGdex (verified 2026-12-08)**
@@ -43,6 +46,10 @@ Icons/splash screens: `node tools/make-icons.mjs` regenerates everything in `ico
 - **Promo tag**: per card `promo: true` + optional `etb: <setId>` ("which ETB" = which set's Elite Trainer Box).
 - **eBay link** (stage 3): `https://www.ebay.co.uk/sch/i.html?_nkw={name}+{number}/{total}&LH_BIN=1&LH_PrefLoc=1&_sop=15`.
   The URL loads a search in a real browser (curl gets 403 from bot blocking). Filters not yet checked on the results page.
+- **Prices (verified 2026-12-08, not built yet)**: TCGdex card detail has `pricing.cardmarket` (EUR: `trend`, `avg`, `low`,
+  `avg7`, `avg30`, plus `-holo` keys = reverse/holo) and `pricing.tcgplayer` (USD, per variant). Plan: Cardmarket `trend`
+  (closest market to the UK) × EUR→GBP from `api.frankfurter.dev` (ECB rates, free, no key, CORS `*`), shown as ≈ £.
+  Prices are per card detail call, so fetch on demand and cache ~1 day.
 - **GitHub Pages**: free plan = public repo only; no access control on the site. The app is reachable by URL,
   but the collection is only readable with the token.
 
@@ -53,9 +60,12 @@ Icons/splash screens: `node tools/make-icons.mjs` regenerates everything in `ico
       search by name or number, All/Owned/Missing filter, card sheet with per-variant quantities, promo + ETB tag,
       backup export/import (merge). Tested locally in a 375px viewport: add/remove, variants, secret rares,
       persistence across reload, base1 (holo/1st edition), svp (promos), no console errors.
+- [x] Rename to MOKDEX + user's logo as icon/splash (v0.2.2)
 - [ ] Stage 3: missing list (main/master toggle), eBay links, copy/share as text
+- [ ] Prices (new request 2026-12-08): card value in £, shown on card sheet, set/collection totals, and on scan result
 - [ ] Stage 4: sync with pokemon-app-data (Contents API, sha-based writes, offline queue, merge on conflict), token setup
-- [ ] Stage 5: scanning (ETB mode OCR → image-hash fallback → any-set mode)
+- [ ] Stage 5: scanning (ETB mode OCR → image-hash fallback → any-set mode). ETB mode auto-records which ETB (set) each
+      scanned card came from, and shows its price on the confirm screen.
 
 ## Next steps
 1. User tests stage 2 on iPhone and PC.
