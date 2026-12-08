@@ -6,7 +6,7 @@ import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
 import { recordValue, historyRange, drawLineChart } from './chart.js';
 
-const APP_VERSION = '0.10.2';
+const APP_VERSION = '0.11.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
@@ -171,7 +171,7 @@ async function renderSets(token) {
         const logo = logoUrl(set.logo);
         html.push(`
           <a class="row" href="#/set/${encodeURIComponent(set.id)}">
-            ${logo ? `<img class="set-logo" src="${esc(logo)}" alt="" loading="lazy" crossorigin="anonymous">` : `<span class="set-logo">No logo</span>`}
+            ${logo ? `<img class="set-logo" src="${esc(logo)}" alt="" loading="lazy" crossorigin="anonymous">` : `<span class="set-logo ph" aria-hidden="true">${esc(set.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 3))}</span>`}
             <span class="row-main">
               <span class="row-title">${esc(set.name)}</span>
               <span class="mini-progress"><i style="width:${pct(have, of)}%"></i></span>
@@ -249,7 +249,7 @@ function drawSummary(token) {
 // ---------------------------------------------------------------- skeletons (grey outlines while loading)
 const skeletonRows = (n) => `<div class="group" aria-busy="true" aria-label="Loading">${'<div class="row skel-row"><span class="skel skel-logo"></span><span class="row-main"><span class="skel skel-line"></span><span class="skel skel-line short"></span></span></div>'.repeat(n)}</div>`;
 const skeletonGrid = (n) => `<div class="grid" aria-busy="true" aria-label="Loading">${'<div class="card"><span class="card-img skel"></span><span class="skel skel-line short"></span></div>'.repeat(n)}</div>`;
-const skeletonSet = () => `<div class="set-hero"><span class="skel" style="width:200px;height:60px"></span><div class="stats"><span class="skel skel-stat"></span><span class="skel skel-stat"></span></div></div>${skeletonGrid(9)}`;
+const skeletonSet = () => `<div class="set-hero"><span class="skel" style="width:200px;height:60px"></span><div class="rings"><span class="skel skel-ring"></span><span class="skel skel-ring"></span></div></div>${skeletonGrid(9)}`;
 
 // ---------------------------------------------------------------- set page
 async function renderSet(setId, token) {
@@ -271,11 +271,12 @@ async function renderSet(setId, token) {
   const state = { q: '', filter: 'all', layout: localStorage.getItem('pa.setLayout') === 'cards' ? 'cards' : 'master' };
   view.innerHTML = `
     <div class="set-hero">
-      ${set.logo ? `<img src="${esc(logoUrl(set.logo))}" alt="${esc(set.name)}" crossorigin="anonymous">` : ''}
-      <div class="stats" id="stats"></div>
-      <div class="stats">
-        <div class="stat"><div class="stat-label">Value</div><div class="stat-value" id="value">—</div><div class="note" id="value-note" style="padding:2px 0 0"></div></div>
-        <a class="stat stat-link" href="#/missing/${encodeURIComponent(set.id)}"><div class="stat-label">Missing</div><div class="stat-value" id="missing-count">—</div><div class="note" style="padding:2px 0 0">List · eBay links ›</div></a>
+      ${heroArt(set) ? `<img class="set-hero-art" src="${esc(heroArt(set))}" alt="" crossorigin="anonymous" aria-hidden="true">` : ''}
+      ${set.logo ? `<img class="set-hero-logo" src="${esc(logoUrl(set.logo))}" alt="${esc(set.name)}" crossorigin="anonymous">` : `<div class="set-hero-name">${esc(set.name)}</div>`}
+      <div class="rings" id="stats"></div>
+      <div class="hero-strip">
+        <div><span class="stat-label">Value</span><b id="value">—</b><span class="note" id="value-note"></span></div>
+        <a href="#/missing/${encodeURIComponent(set.id)}"><span class="stat-label">Missing</span><b id="missing-count">—</b><span class="note">List · eBay links ›</span></a>
       </div>
     </div>
     <div class="segmented layout-toggle" role="group" aria-label="Layout">
@@ -349,14 +350,9 @@ async function renderSet(setId, token) {
     }
     const mainOf = set.official || mainTotal;
     const masterOf = masterSlots(set);
-    $('#stats').innerHTML = `
-      <div class="stat"><div class="stat-label">Main set</div>
-        <div class="stat-value">${main}<small>/${mainOf}</small></div>
-        <div class="bar"><i style="width:${pct(main, mainOf)}%"></i></div></div>
-      <div class="stat"><div class="stat-label">Master set</div>
-        <div class="stat-value">${master}<small>/${masterOf}</small></div>
-        <div class="bar"><i style="width:${pct(master, masterOf)}%"></i></div>
-        <div class="note" style="padding:4px 0 0">Every card in every finish</div></div>`;
+    const first = !$('#stats').firstElementChild;
+    $('#stats').innerHTML = ringHtml('Main set', main, mainOf) + ringHtml('Master set', master, masterOf, 'every finish');
+    if (first) animateRings($('#stats'));
     $('#missing-count').innerHTML = `${mainOf - main}<small> main · ${masterOf - master} master</small>`;
     drawValue();
   }
@@ -399,7 +395,13 @@ async function renderSet(setId, token) {
       const card = set.cards.find((c) => c.id === id);
       if (!card) continue;
       const group = grid.querySelector(`.mgroup[data-id="${CSS.escape(id)}"]`);
-      if (group) { group.outerHTML = groupHtml(card, set, card.variants); continue; }
+      if (group) {
+        const had = new Set([...group.querySelectorAll('.slot.owned')].map((t) => t.dataset.v));
+        group.outerHTML = groupHtml(card, set, card.variants);
+        // newly owned finish: a little pop and a gold sweep
+        for (const t of grid.querySelectorAll(`.mgroup[data-id="${CSS.escape(id)}"] .slot.owned`)) if (!had.has(t.dataset.v)) t.classList.add('just-owned');
+        continue;
+      }
       const el = grid.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
       if (el) el.outerHTML = cardHtml(card, set);
     }
@@ -420,6 +422,46 @@ function cardHtml(c, set) {
       <span class="card-meta"><b>${esc(c.localId)}</b><span>${esc(c.name)}</span></span>
       ${finishPills(c, entry)}
     </button>`;
+}
+/** The set's showpiece art (its highest-numbered card: usually a special illustration rare) for the page header. */
+function heroArt(set) {
+  const withImg = set.cards.filter((c) => c.image);
+  const c = withImg[withImg.length - 1];
+  return c ? imageUrl(c, 'low') : null;
+}
+/** Progress ring: owned / total with the number in the middle. */
+function ringHtml(label, have, of, sub = '') {
+  const r = 42, len = 2 * Math.PI * r, p = of ? Math.min(1, have / of) : 0;
+  return `
+    <div class="ring${p >= 1 ? ' full' : p === 0 ? ' zero' : ''}" role="img" aria-label="${esc(label)}: ${have} of ${of}">
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="${r}" class="ring-track"/>
+        <circle cx="50" cy="50" r="${r}" class="ring-fill" stroke-dasharray="${len.toFixed(1)}"
+          stroke-dashoffset="${(len * (1 - p)).toFixed(1)}" data-off="${(len * (1 - p)).toFixed(1)}" data-len="${len.toFixed(1)}"/>
+      </svg>
+      <div class="ring-num"><b>${have}</b><small>/${of}</small></div>
+      <div class="ring-label">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>
+    </div>`;
+}
+/** First paint: rings sweep from empty to their value, numbers count up. */
+function animateRings(host) {
+  if (reduceMotion.matches) return;
+  for (const c of host.querySelectorAll('.ring-fill')) {
+    c.style.transition = 'none'; c.style.strokeDashoffset = c.dataset.len;
+    requestAnimationFrame(() => requestAnimationFrame(() => { c.style.transition = ''; c.style.strokeDashoffset = c.dataset.off; }));
+  }
+  for (const b of host.querySelectorAll('.ring-num b')) countUp(b, Number(b.textContent), String);
+}
+/** Counts a number up from 0 (skipped with Reduce Motion). */
+function countUp(el, to, format, ms = 700) {
+  if (reduceMotion.matches || !(to > 0)) { el.textContent = format(to); return; }
+  const t0 = performance.now();
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = format(k < 1 ? (Number.isInteger(to) ? Math.round(to * e) : to * e) : to);
+    if (k < 1 && el.isConnected) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 const FINISH_TILE = { normal: 'Normal', reverse: 'Reverse holo', holo: 'Holo', firstEdition: '1st edition' };
 /** Master-set tile: one card in one finish. Reverse/holo tiles carry a foil sheen and a label. */
@@ -497,7 +539,9 @@ async function showValue(items, valueEl, noteEl, alive, onDone) {
   };
   const todo = [];
   for (const it of items) { const p = peekPrice(it.cardId, it.variant); if (p) add(it, p); else todo.push(it); }
-  paint();
+  // all prices already known: count the value up for a moment of polish; otherwise fill in as prices arrive
+  if (!todo.length && valueEl.textContent === '—') { paint(); countUp(valueEl, total, (v) => `≈ ${formatGBP(v)}`); }
+  else paint();
   if (todo.length) await priceMany(todo, (it, p) => { add(it, p); paint(); });
   if (alive()) onDone?.(total);
 }
@@ -846,7 +890,7 @@ function closeSheet() {
   sheet.addEventListener('touchstart', (e) => {
     if (!phone.matches || e.touches.length !== 1) return;
     const onGrab = !!e.target.closest('.grabber');
-    if (!onGrab && (sheet.scrollTop > 0 || e.target.closest('input, select, textarea, .chart'))) return;
+    if (!onGrab && (sheet.scrollTop > 0 || e.target.closest('input, select, textarea, .chart, .tilt'))) return;
     drag = { y: e.touches[0].clientY, t: performance.now(), dy: 0, on: onGrab };
   }, { passive: true });
   sheet.addEventListener('touchmove', (e) => {
@@ -902,16 +946,21 @@ async function openCardSheet(card, set, focusV) {
     const img = imageUrl(card, 'high');
     // finishes it's printed in, plus any you've already recorded (kept visible even if the data changes)
     const finishes = [...new Set([...card.variants, ...Object.keys(e?.q || {}).filter((k) => e.q[k] > 0)])];
+    // the finish the big card shines as: the tile you tapped, else one you own, else its first printing
+    const shineFinish = focusV || finishes.find((v) => e?.q?.[v] > 0) || finishes[0];
     sheet.innerHTML = `
       <div class="grabber"></div>
       <button class="sheet-close" type="button" aria-label="Close">${ICON_CLOSE}</button>
-      <div class="sheet-head">
-        <div class="sheet-img">${img ? `<img src="${esc(img)}" alt="${esc(card.name)}" crossorigin="anonymous">` : ''}</div>
-        <div>
-          <div class="sheet-title">${esc(card.name)}</div>
-          <div class="sheet-sub">${esc(displayNumber(card, set))}</div>
-          <div class="sheet-sub">${esc(set.name)}${isMainSet(card, set.official) ? '' : ' · secret'}</div>
+      <div class="sheet-hero">
+        <div class="tilt" data-fin="${esc(shineFinish)}">
+          <div class="tilt-card">
+            ${img ? `<img src="${esc(img)}" alt="${esc(card.name)}" crossorigin="anonymous">` : `<span class="noimg">${esc(card.name)}</span>`}
+            <span class="tilt-foil"></span><span class="tilt-glare"></span>
+          </div>
         </div>
+        <div class="sheet-title">${esc(card.name)}</div>
+        <div class="sheet-sub">${esc(displayNumber(card, set))} · ${esc(set.name)}${isMainSet(card, set.official) ? '' : ' · secret'}</div>
+        ${card.variants.length > 1 || card.variants[0] !== 'normal' ? `<div class="sheet-fin" id="sheet-fin">${esc(VARIANT_LABEL[shineFinish] || shineFinish)}</div>` : ''}
       </div>
       <h3 class="section-title">Owned</h3>
       <div class="group" style="padding:0 14px">
@@ -944,10 +993,22 @@ async function openCardSheet(card, set, focusV) {
         const next = cur + Number(b.dataset.d);
         if (next < 0) return;
         store.setQty(card, set.id, v, next);
-        b.parentElement.querySelector('output').textContent = next;
+        const out = b.parentElement.querySelector('output');
+        out.textContent = next;
+        out.classList.remove('bump'); void out.offsetWidth; out.classList.add('bump');
+        showFinish(v);
         haptic(10);
       };
     }
+    const showFinish = (v) => {
+      const t = $('.tilt', sheet); if (t) t.dataset.fin = v;
+      const f = $('#sheet-fin', sheet); if (f) f.textContent = VARIANT_LABEL[v] || v;
+      for (const r of sheet.querySelectorAll('.variant-row')) r.classList.toggle('focus', finishes.length > 1 && r.querySelector('[data-v]')?.dataset.v === v);
+    };
+    for (const n of sheet.querySelectorAll('.variant-name')) {
+      n.onclick = () => showFinish(n.closest('.variant-row').querySelector('[data-v]').dataset.v);
+    }
+    initTilt($('.tilt', sheet));
     $('#promo', sheet).onchange = (ev) => store.setPromo(card, set.id, ev.target.checked);
     $('#etb', sheet).onchange = (ev) => store.setEtb(card, set.id, ev.target.value);
   };
@@ -955,6 +1016,31 @@ async function openCardSheet(card, set, focusV) {
   sheet.dataset.card = card.id;
   showSheet();
   fillSheetPrices(card);
+}
+
+/** Card follows your finger in 3D with a light glare; foil finishes get a moving rainbow sheen. */
+function initTilt(el) {
+  if (!el) return;
+  const set = (px, py) => {
+    el.style.setProperty('--rx', `${((0.5 - py) * 18).toFixed(2)}deg`);
+    el.style.setProperty('--ry', `${((px - 0.5) * 22).toFixed(2)}deg`);
+    el.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
+    el.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
+  };
+  const move = (e) => {
+    const r = el.getBoundingClientRect();
+    const px = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const py = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    el.classList.add('active');
+    set(reduceMotion.matches ? 0.5 : px, reduceMotion.matches ? 0.5 : py);
+    if (reduceMotion.matches) { el.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`); el.style.setProperty('--my', `${(py * 100).toFixed(1)}%`); }
+  };
+  const leave = () => { el.classList.remove('active'); set(0.5, 0.5); el.style.removeProperty('--mx'); el.style.removeProperty('--my'); };
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerdown', move);
+  el.addEventListener('pointerleave', leave);
+  el.addEventListener('pointercancel', leave);
+  el.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') leave(); });
 }
 
 async function fillSheetPrices(card) {

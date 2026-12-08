@@ -142,6 +142,16 @@ a higher-res original would sharpen them.
   - Scanner fixes found while testing: a live read waits for ≥ 8 foil frames (max +1.2 s) so a very fast read still
     gets a reverse-holo guess; a distrusted in-set number (picture disagrees) now also searches every set before
     offering look-alikes (fixed cards from another set whose number exists in the set being opened).
+- **Premium pass (v0.11.0)**
+  - One accent: warm gold `--gold` #e6bd6a (11:1 on black), only for owned / complete / progress (bars, rings, qty badges,
+    owned finish labels, switches, chart line, added tick). Everything else black/graphite with hairline edges, not grey boxes.
+  - Set page header: the set's highest-numbered card art blurred behind the logo (`heroArt`), Main/Master progress rings
+    (`ringHtml`, sweep in + count up on first paint), glass strip with Value / Missing.
+  - Card sheet: big card (`.tilt`) that follows the finger in 3D with glare; foil sheen masked to the body (reverse) or
+    picture (holo) for the finish shown (`data-fin`: tapped tile › owned › first; tapping a finish row switches it).
+    `.tilt` is excluded from swipe-to-close.
+  - Motion: tiles press in, a newly owned master tile pops with a gold sweep (`just-owned`), stepper number bumps, home
+    value counts up when prices are cached. All off with Reduce Motion. Sets without a logo show a gold monogram tile.
 - **ETB catalogue (researched 2026-12-08)**: Bulbapedia's Elite Trainer Box table read in a browser (it 403s fetch
   tools); every promo id/name then checked against TCGdex. XY and most SM/SwSh main-set boxes have no promo; every
   SV/ME box has one (Pokémon Center boxes: same number, stamped). Split boxes: sv01 014/013, sv04 065/066, sv05 097/098,
@@ -196,6 +206,8 @@ a higher-res original would sharpen them.
       Bench: live hover 5/5 finish picks; upload 9–11/12 depending on run (v0.9 code gives the same misses here).
 
 - [x] v0.10.1–0.10.2: master-set grid shows every finish as its own tile, one row per card, roomier spacing.
+
+- [x] v0.11.0: premium pass (gold accent, set header art + rings, tilting foil card sheet, motion).
 
 ## Next steps
 1. User tests hover scanning with real cards on the iPhone (lens choice, torch). Reverse-holo detection learns from
