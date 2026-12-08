@@ -50,9 +50,21 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
   border-bottom: 0.5px solid var(--line);
 }
 .topbar-title {
-  flex: 1; margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  flex: 1; margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity 0.2s;
+  padding: 0 44px;  /* room for the back button so the title stays centred */
 }
+.topbar-back { position: absolute; left: 12px; top: var(--safe-top); margin-top: 4px; }
+.topbar-status { position: absolute; right: 14px; top: calc(var(--safe-top) + 18px); }
+.topbar { transition: background-color 0.2s, border-color 0.2s; }
+/* iOS large title: the bar is clear and its small title hidden until the large one scrolls under it */
+body.has-large .topbar:not(.scrolled) { background: rgba(0, 0, 0, 0); border-bottom-color: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+body.has-large .topbar:not(.scrolled) .topbar-title { opacity: 0; }
+.large-title {
+  display: block; max-width: 1100px; margin: 0 auto; padding: calc(var(--topbar-h) - 6px) 16px 4px;
+  font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: 0.01em; zoom: var(--ts, 1);
+}
+body.has-large .view { padding-top: 6px; }
 .topbar-back {
   width: 44px; height: 44px; margin-left: -8px; border: 0; background: none;
   display: grid; place-items: center; color: var(--text);
@@ -63,7 +75,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 /* ---------- Main view ---------- */
 .view {
   padding: calc(var(--topbar-h) + 12px) 16px calc(var(--tabbar-h) + 24px);
-  max-width: 1100px; margin: 0 auto; outline: none;
+  max-width: 1100px; margin: 0 auto; outline: none; zoom: var(--ts, 1);
 }
 
 /* ---------- Tab bar ---------- */
@@ -162,6 +174,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .stat-link:active { background: var(--surface-2); }
 .set-hero .stats + .stats { margin-top: -4px; }
 .stat-value small { white-space: nowrap; }
+.stats > * { min-width: 0; }  /* let grid cells shrink at large text sizes */
+.stat-value { overflow-wrap: anywhere; }
+.stat-value small { white-space: normal; }
 
 /* ---------- Missing list ---------- */
 .miss-row { gap: 8px; padding: 6px 10px 6px 6px; }
@@ -240,7 +255,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 }
 @keyframes up { from { transform: translateY(40%); opacity: 0; } }
 @keyframes fade { from { opacity: 0; } }
-.grabber { width: 40px; height: 5px; border-radius: 3px; background: var(--surface-3); margin: 0 auto 12px; }
+/* text size: zoom the sheet's contents, not the fixed sheet itself (that would push it off screen) */
+.sheet > * { zoom: var(--ts, 1); }
+.grabber { width: 40px; height: 5px; border-radius: 3px; background: var(--outline); margin: -6px auto 6px; background-clip: content-box; padding: 8px 30px; box-sizing: content-box; touch-action: none; cursor: grab; }
 .sheet-head { display: flex; gap: 14px; align-items: flex-start; }
 .sheet-img { width: 132px; flex: none; aspect-ratio: 245 / 342; border-radius: 8px; overflow: hidden; background: var(--surface-2); }
 .sheet-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -395,4 +412,66 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 /* Higher contrast when the user asks for it (Settings › Accessibility › Display › Increase Contrast). */
 @media (prefers-contrast: more) {
   :root { --text-2: #c7c7cc; --text-3: #aeaeb2; --line: rgba(255, 255, 255, 0.22); --outline: #8e8e93; }
+}
+
+/* ---------- Home: collection summary ---------- */
+.summary { background: var(--surface); border-radius: var(--radius); padding: 14px 14px 12px; margin-bottom: 14px; }
+.hero-value { font-size: 34px; line-height: 40px; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.hero-sub { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; min-height: 20px; }
+.hero-change { font-size: 14px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.hero-change.up { color: #30d158; }
+.hero-change.down { color: #ff6961; }
+.chart { position: relative; margin: 10px -4px 8px; min-height: 60px; }
+.chart-svg { display: block; overflow: visible; touch-action: pan-y; }
+.chart-line { fill: none; stroke: #f5f5f7; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-base { stroke: var(--line); stroke-width: 1; }
+.chart-axis { fill: var(--text-2); font-size: 11px; stroke: none; }
+.chart-cross { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart-dot { fill: #f5f5f7; stroke: var(--surface); stroke-width: 2; }
+.chart-tip {
+  position: absolute; top: -8px; transform: translateX(-50%); pointer-events: none; white-space: nowrap;
+  background: var(--surface-3); border-radius: 8px; padding: 4px 8px; font-size: 12px; display: flex; gap: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.chart-tip span { color: var(--text-2); }
+.chart-empty { margin: 0; padding: 18px 8px; text-align: center; font-size: 13px; color: var(--text-2); border: 1px dashed var(--outline); border-radius: 10px; }
+.segmented.compact button { min-height: 44px; font-size: 13px; }
+.summary-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 12px; text-align: center; }
+.summary-stats > * { display: flex; flex-direction: column; gap: 2px; padding: 8px 2px; border-radius: 10px; background: var(--surface-2); min-height: 56px; justify-content: center; }
+.summary-stats b { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.summary-stats span { font-size: 11px; color: var(--text-2); }
+.summary-stats a:active { background: var(--surface-3); }
+
+/* ---------- Skeletons (shapes shown while loading) ---------- */
+.skel { display: block; background: var(--surface-2); border-radius: 6px; position: relative; overflow: hidden; }
+.skel::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
+  animation: shimmer 1.3s ease-in-out infinite;
+}
+@keyframes shimmer { to { transform: translateX(100%); } }
+.skel-row { pointer-events: none; }
+.skel-logo { width: 72px; height: 32px; flex: none; }
+.skel-line { height: 12px; margin: 4px 0; width: 70%; }
+.skel-line.short { width: 40%; }
+.skel-stat { height: 76px; border-radius: var(--radius); }
+.card .skel-line { margin: 2px; }
+
+/* ---------- Page transitions (View Transitions API: iOS 18+, Chrome) ---------- */
+.topbar { view-transition-name: topbar; }
+.tabbar { view-transition-name: tabbar; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.38s; animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1); }
+html[data-nav="push"]::view-transition-old(root) { animation-name: vt-out-left; }
+html[data-nav="push"]::view-transition-new(root) { animation-name: vt-in-right; }
+html[data-nav="pop"]::view-transition-old(root) { animation-name: vt-out-right; z-index: 2; }
+html[data-nav="pop"]::view-transition-new(root) { animation-name: vt-in-left; }
+html[data-nav="fade"]::view-transition-old(root), html[data-nav="fade"]::view-transition-new(root) { animation-duration: 0.2s; }
+@keyframes vt-in-right { from { transform: translateX(100%); } }
+@keyframes vt-out-left { to { transform: translateX(-30%); filter: brightness(0.6); } }
+@keyframes vt-in-left { from { transform: translateX(-30%); filter: brightness(0.6); } }
+@keyframes vt-out-right { to { transform: translateX(100%); } }
+::view-transition-old(topbar), ::view-transition-new(topbar), ::view-transition-old(tabbar), ::view-transition-new(tabbar) { animation-duration: 0.2s; }
+@media (prefers-reduced-motion: reduce) {
+  .skel::after { display: none; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }

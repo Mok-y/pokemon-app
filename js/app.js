@@ -4,11 +4,14 @@ import { kvClear } from './db.js';
 import { getPrice, getRarity, peekPrice, priceMany, defaultVariant, formatGBP, getRates } from './prices.js';
 import * as sync from './sync.js';
 import { REPO } from './sync-core.js';
+import { recordValue, historyRange, drawLineChart } from './chart.js';
 
-const APP_VERSION = '0.8.0';
+const APP_VERSION = '0.9.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
 const titleEl = $('#title');
+const largeTitleEl = $('#large-title');
+const topbar = $('#topbar');
 const backBtn = $('#back');
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,15 +19,39 @@ const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
 const ICON_CHEV = '<svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>';
 const ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
+// Text size (Settings › Display): scales the page content and sheets, not the top and tab bars.
+const TEXT_SIZES = [['0.9', 'Smaller'], ['1', 'Default'], ['1.15', 'Larger'], ['1.3', 'Largest']];
+const applyTextSize = () => document.documentElement.style.setProperty('--ts', localStorage.getItem('pa.textSize') || '1');
+applyTextSize();
+
 let renderToken = 0;  // ignore late async renders after navigating away
 let seriesCache = null;
 
 // ---------------------------------------------------------------- shell
-function setTitle(text, { back = false } = {}) {
+/**
+ * Page title. Top-level pages (no back button) get an iOS large title in the page that shrinks into the
+ * top bar as you scroll; pages with a back button use the small centred title only.
+ */
+function setTitle(text, { back = false, large = !back } = {}) {
   titleEl.textContent = text;
+  largeTitleEl.textContent = text;
+  largeTitleEl.hidden = !large;
+  document.body.classList.toggle('has-large', large);
+  // one level-1 heading: the large title when shown, otherwise the bar title
+  if (large) { titleEl.removeAttribute('role'); titleEl.setAttribute('aria-hidden', 'true'); }
+  else { titleEl.setAttribute('role', 'heading'); titleEl.removeAttribute('aria-hidden'); }
   backBtn.hidden = !back;
   document.title = text === 'MOKDEX' ? 'MOKDEX' : `${text} · MOKDEX`;
+  updateTopbar();
 }
+function updateTopbar() {
+  const large = document.body.classList.contains('has-large');
+  const under = large && largeTitleEl.getBoundingClientRect().bottom > topbar.offsetHeight - 4;
+  topbar.classList.toggle('scrolled', !under);
+}
+addEventListener('scroll', updateTopbar, { passive: true });
+addEventListener('load', () => requestAnimationFrame(updateTopbar));
+addEventListener('resize', updateTopbar);
 
 /** A tap of feedback. iPhone web apps can't vibrate, so callers also show something (toast, flag). */
 const haptic = (pattern) => navigator.vibrate?.(pattern);
@@ -87,19 +114,34 @@ function route() {
   else if (page === 'dupes') { setActiveTab('dupes'); renderDupes(token); }
   else if (page === 'settings') { setActiveTab('settings'); renderSettings(); }
   else { setActiveTab('sets'); renderSets(token); }
+  requestAnimationFrame(updateTopbar);
 }
-addEventListener('hashchange', route);
+// Slide like iOS navigation: deeper page = push (slides in from the right), back up = pop, tab switch = fade.
+const depthOf = (hash) => (/^#\/missing\//.test(hash) ? 2 : /^#\/set\//.test(hash) ? 1 : 0);
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let lastHash = location.hash || '#/';
+addEventListener('hashchange', () => {
+  const next = location.hash || '#/';
+  const d = depthOf(next) - depthOf(lastHash);
+  lastHash = next;
+  if (!document.startViewTransition || reduceMotion.matches || document.hidden) { route(); scrollTo(0, 0); updateTopbar(); return; }
+  document.documentElement.dataset.nav = d > 0 ? 'push' : d < 0 ? 'pop' : 'fade';
+  const vt = document.startViewTransition(() => { route(); if (d > 0 || depthOf(next) === 0) scrollTo(0, 0); updateTopbar(); });
+  vt.finished.finally(() => delete document.documentElement.dataset.nav);
+});
 
 function restoreScroll() {
-  requestAnimationFrame(() => scrollTo(0, scrollMemory[currentKey] || 0));
+  requestAnimationFrame(() => { scrollTo(0, scrollMemory[currentKey] || 0); updateTopbar(); });
 }
 
 // ---------------------------------------------------------------- sets list
 async function renderSets(token) {
   setTitle('MOKDEX');
   view.innerHTML = `
+    ${summaryHtml()}
     <div class="toolbar"><input class="input" id="set-search" type="search" aria-label="Search sets" placeholder="Search sets" autocomplete="off" enterkeyhint="search"></div>
-    <div id="sets-body"><div class="spinner"></div></div>`;
+    <div id="sets-body">${skeletonRows(8)}</div>`;
+  drawSummary(token);
   const body = $('#sets-body');
   const search = $('#set-search');
   let series;
@@ -145,13 +187,74 @@ async function renderSets(token) {
   draw();
   search.addEventListener('input', draw);
   restoreScroll();
-  const unsub = store.subscribe(() => { if (token !== renderToken) { unsub(); return; } draw(); });
+  let again;
+  const unsub = store.subscribe(() => {
+    if (token !== renderToken) { unsub(); return; }
+    draw();
+    clearTimeout(again); again = setTimeout(() => token === renderToken && drawSummary(token), 800);
+  });
 }
+
+// ---------------------------------------------------------------- collection summary (home)
+const RANGES = [['30', '30 days'], ['90', '90 days'], ['0', 'All']];
+function summaryHtml() {
+  const range = localStorage.getItem('pa.valueRange') || '30';
+  return `
+    <section class="summary" aria-label="Collection summary">
+      <div class="stat-label">Collection value</div>
+      <div class="hero-value" id="h-value">—</div>
+      <div class="hero-sub"><span class="hero-change" id="h-change"></span><span class="note" id="h-note" style="padding:0"></span></div>
+      <div class="chart" id="h-chart"></div>
+      <div class="segmented compact" id="h-range" role="group" aria-label="Time range">
+        ${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${v === range}">${l}</button>`).join('')}
+      </div>
+      <div class="summary-stats">
+        <div><b id="h-cards">—</b><span>Cards</span></div>
+        <div><b id="h-copies">—</b><span>Copies</span></div>
+        <div><b id="h-sets">—</b><span>Sets started</span></div>
+        <a href="#/dupes"><b id="h-dupes">—</b><span>Duplicates ›</span></a>
+      </div>
+    </section>`;
+}
+function drawSummary(token) {
+  if (!$('#h-value')) return;
+  const entries = Object.values(store.getCollection().cards).filter((e) => store.totalQty(e) > 0);
+  const copies = entries.reduce((a, e) => a + store.totalQty(e), 0);
+  $('#h-cards').textContent = entries.length;
+  $('#h-copies').textContent = copies;
+  $('#h-sets').textContent = new Set(entries.map((e) => e.s)).size;
+  $('#h-dupes').textContent = duplicateItems().reduce((a, it) => a + it.spare, 0);
+  const drawChart = () => {
+    const days = Number(localStorage.getItem('pa.valueRange') || '30');
+    const pts = historyRange(days);
+    drawLineChart($('#h-chart'), pts, { format: (v) => formatGBP(v) });
+    const el = $('#h-change');
+    if (pts.length < 2) { el.textContent = ''; return; }
+    const diff = pts[pts.length - 1].v - pts[0].v;
+    const pctTxt = pts[0].v > 0 ? ` (${diff >= 0 ? '+' : '−'}${Math.abs((diff / pts[0].v) * 100).toFixed(1)}%)` : '';
+    el.className = `hero-change ${diff > 0.005 ? 'up' : diff < -0.005 ? 'down' : ''}`;
+    el.textContent = `${diff > 0.005 ? '▲' : diff < -0.005 ? '▼' : '■'} ${formatGBP(Math.abs(diff))}${pctTxt} ${days ? `in ${days} days` : 'since you started'}`;
+  };
+  $('#h-range').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    localStorage.setItem('pa.valueRange', b.dataset.v);
+    for (const x of $('#h-range').querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+    drawChart();
+  };
+  drawChart();
+  showValue(ownedItems(), $('#h-value'), $('#h-note'), () => token === renderToken && !!$('#h-value'),
+    (total) => { recordValue(total, copies); drawChart(); });
+}
+
+// ---------------------------------------------------------------- skeletons (grey outlines while loading)
+const skeletonRows = (n) => `<div class="group" aria-busy="true" aria-label="Loading">${'<div class="row skel-row"><span class="skel skel-logo"></span><span class="row-main"><span class="skel skel-line"></span><span class="skel skel-line short"></span></span></div>'.repeat(n)}</div>`;
+const skeletonGrid = (n) => `<div class="grid" aria-busy="true" aria-label="Loading">${'<div class="card"><span class="card-img skel"></span><span class="skel skel-line short"></span></div>'.repeat(n)}</div>`;
+const skeletonSet = () => `<div class="set-hero"><span class="skel" style="width:200px;height:60px"></span><div class="stats"><span class="skel skel-stat"></span><span class="skel skel-stat"></span></div></div>${skeletonGrid(9)}`;
 
 // ---------------------------------------------------------------- set page
 async function renderSet(setId, token) {
   setTitle('Loading…', { back: true });
-  view.innerHTML = '<div class="spinner"></div>';
+  view.innerHTML = skeletonSet();
   let set;
   try {
     set = await getSet(setId, { onUpdate: (fresh) => { if (token === renderToken) { set = fresh; drawAll(); } } });
@@ -311,8 +414,8 @@ function duplicateItems() {
 }
 
 /** Fills valueEl with the £ total of items, filling in as prices load. alive() stops stale updates. */
-async function showValue(items, valueEl, noteEl, alive) {
-  if (!items.length) { valueEl.textContent = formatGBP(0); noteEl.textContent = 'Add cards to see their value'; return; }
+async function showValue(items, valueEl, noteEl, alive, onDone) {
+  if (!items.length) { valueEl.textContent = formatGBP(0); noteEl.textContent = 'Add cards to see their value'; onDone?.(0); return; }
   let total = 0, done = 0, unpriced = 0;
   const add = (it, p) => { done++; if (p?.gbp != null) total += p.gbp * it.qty; else unpriced++; };
   const paint = () => {
@@ -325,6 +428,7 @@ async function showValue(items, valueEl, noteEl, alive) {
   for (const it of items) { const p = peekPrice(it.cardId, it.variant); if (p) add(it, p); else todo.push(it); }
   paint();
   if (todo.length) await priceMany(todo, (it, p) => { add(it, p); paint(); });
+  if (alive()) onDone?.(total);
 }
 
 /** eBay UK: Buy It Now, UK sellers only, lowest price + postage first. */
@@ -336,7 +440,7 @@ function ebayUrl(card, set) {
 // ---------------------------------------------------------------- missing list
 async function renderMissing(setId, token) {
   setTitle('Missing', { back: true });
-  view.innerHTML = '<div class="spinner"></div>';
+  view.innerHTML = skeletonRows(8);
   let set;
   try { set = await getSet(setId); } catch {
     if (token !== renderToken) return;
@@ -470,7 +574,7 @@ async function renderMissing(setId, token) {
 // ---------------------------------------------------------------- duplicates
 async function renderDupes(token) {
   setTitle('Duplicates');
-  view.innerHTML = '<div class="spinner"></div>';
+  view.innerHTML = skeletonRows(4);
   if (!seriesCache) { try { seriesCache = await getSeriesIndex(); } catch { /* order by name instead */ } }
   if (token !== renderToken) return;
   const setOrder = new Map();
@@ -494,7 +598,7 @@ async function renderDupes(token) {
         ${canShare ? '<button class="btn" id="d-share" type="button" style="flex:1">Share</button>' : ''}
       </div>
     </div>
-    <div id="d-list"><div class="spinner"></div></div>
+    <div id="d-list">${skeletonRows(4)}</div>
     <p class="note">A duplicate is a second copy of the same card in the same finish. A reverse holo of a card you have as normal counts as a different card.</p>`;
   const list = $('#d-list');
   const key = (it) => `${it.cardId}|${it.variant}`;
@@ -641,6 +745,7 @@ function closeSheet() {
   backdrop.hidden = true;
   sheet.innerHTML = '';
   for (const el of behindSheet()) el.inert = false;
+  sheet.style.transform = ''; sheet.style.transition = ''; backdrop.style.opacity = '';
   if (wasOpen && sheetOpener) {
     // the grid may have been redrawn while the sheet was open: find the same card again by its id
     const id = sheetOpener.dataset?.id || sheetOpener.closest?.('[data-id],[data-key]')?.dataset.id;
@@ -649,6 +754,53 @@ function closeSheet() {
     back?.focus({ preventScroll: true });
   }
   sheetOpener = null;
+}
+
+// Swipe down to close (phone layout): drag the grabber or, when the sheet is scrolled to the top, the sheet itself.
+// Closes past a third of its height or on a quick flick; otherwise springs back. Touch events so the drag can
+// stop the page from scrolling (pointer events get cancelled by iOS scrolling).
+{
+  let drag = null;
+  const phone = matchMedia('(max-width: 699px)');
+  sheet.addEventListener('touchstart', (e) => {
+    if (!phone.matches || e.touches.length !== 1) return;
+    const onGrab = !!e.target.closest('.grabber');
+    if (!onGrab && (sheet.scrollTop > 0 || e.target.closest('input, select, textarea, .chart'))) return;
+    drag = { y: e.touches[0].clientY, t: performance.now(), dy: 0, on: onGrab };
+  }, { passive: true });
+  sheet.addEventListener('touchmove', (e) => {
+    if (!drag) return;
+    const dy = e.touches[0].clientY - drag.y;
+    if (!drag.on) {
+      if (dy > 6 && sheet.scrollTop <= 0) drag.on = true;
+      else if (Math.abs(dy) > 6) { drag = null; return; }
+      else return;
+    }
+    e.preventDefault();
+    drag.dy = Math.max(0, dy) + Math.min(0, dy) * 0.15;  // rubber-band a little when pulled up
+    sheet.style.transition = 'none';
+    sheet.style.transform = `translateY(${drag.dy}px)`;
+    backdrop.style.opacity = String(Math.max(0.2, 1 - drag.dy / sheet.offsetHeight));
+  }, { passive: false });
+  const end = () => {
+    if (!drag) return;
+    const { dy, t, on } = drag; drag = null;
+    if (!on) return;
+    const speed = dy / Math.max(1, performance.now() - t);  // px per ms
+    const ease = 'cubic-bezier(0.2, 0.9, 0.3, 1)';
+    if (dy > sheet.offsetHeight / 3 || (speed > 0.5 && dy > 40)) {
+      sheet.style.transition = `transform 0.22s ${ease}`;
+      sheet.style.transform = 'translateY(100%)';
+      backdrop.style.transition = 'opacity 0.22s'; backdrop.style.opacity = '0';
+      setTimeout(() => { backdrop.style.transition = ''; closeSheet(); }, 220);
+    } else {
+      sheet.style.transition = `transform 0.32s ${ease}`;
+      sheet.style.transform = '';
+      backdrop.style.opacity = '';
+    }
+  };
+  sheet.addEventListener('touchend', end);
+  sheet.addEventListener('touchcancel', end);
 }
 
 function etbOptions(selected) {
@@ -930,6 +1082,12 @@ async function renderScan(token) {
       const result = await identify(scan, cardCanvas, quick);
       if (token !== renderToken) return 'error';
       if (isLive && !result.main && !final) return 'missed';
+      // A quick read can finish before enough shimmer has been seen to tell reverse holo from plain:
+      // keep watching (the loop keeps collecting while busy) until 8 frames, at most 1.2 s more.
+      if (isLive) {
+        const t0 = performance.now();
+        while (live.foil.length < 8 && performance.now() - t0 < 1200 && token === renderToken) await new Promise((r) => setTimeout(r, 70));
+      }
       haptic(25);
       result.foil = isLive || live.foil.length >= 4 ? scan.foilGuess(live.foil) : null;
       openScanResult(result, cardCanvas);
@@ -961,11 +1119,13 @@ async function renderScan(token) {
     // A misread digit (55 for 57) lands on a real card that looks nothing like the photo: the right card
     // scores 16–36 even on dark photos, a misread neighbour 48+. Then the number isn't trusted.
     const hitScore = hit && sigs?.[hit.card.id] ? scan.distance(photoSig, sigs[hit.card.id]) : null;
+    // Distrusted number: either a misread (the right card is a look-alike in this set) or a card from another
+    // set whose number also exists here. Checked below (clear picture match, then every set) before falling back.
+    let distrusted = null;
     if (hit && hitScore != null && hitScore > 46) {
       const alts = ranked.filter((r) => r.score < LOOKS_SAME + 6 && r.card.id !== hit.card.id).slice(0, 3).map((r) => ({ card: r.card, set }));
-      return { main: null, how: 'several', options: [...alts, { card: hit.card, set }], set, photoSig };
-    }
-    if (hit) {
+      distrusted = { main: null, how: 'several', options: [...alts, { card: hit.card, set }], set, photoSig };
+    } else if (hit) {
       return { main: { card: hit.card, set }, how: 'number', options: options.filter((o) => o.card.id !== hit.card.id).slice(0, 3), set, photoSig };
     }
     // Number unreadable: a very clear picture match in this set is good enough.
@@ -983,7 +1143,7 @@ async function renderScan(token) {
         }
       } catch { /* offline: carry on */ }
     }
-    if (quick) return { main: null, how: 'none', options: [], set, photoSig };
+    if (quick) return { main: null, how: 'none', options: [], set, photoSig };  // live: the next look searches every set
     // A number that isn't in this set (the box's promo, or a card from another set): look in every set.
     status('Checking other sets…');
     const full = await withTimeout(scan.readNumber(cardCanvas, { mode: 'full' }), 15000, { candidates: [], code: null });
@@ -992,6 +1152,7 @@ async function renderScan(token) {
     // OCR can misread, so a card from another set is only offered if the picture agrees too.
     const looksRight = plausibleOnly(best);
     if (looksRight.length) return { main: confident(looksRight), how: 'several', options: looksRight.slice(0, 6), set, photoSig };
+    if (distrusted) return distrusted;
     const lookAlikes = ranked.filter((r) => r.score < LOOKS_SAME + 6).slice(0, 3).map((r) => ({ card: r.card, set }));
     return { main: null, how: lookAlikes.length ? 'image' : 'none', options: lookAlikes, set, photoSig };
   }
@@ -1244,6 +1405,14 @@ function renderSettings() {
       <div class="row"><span class="row-main"><span class="row-title">Value</span><span class="row-sub" id="col-value-note"></span></span><span class="count" id="col-value">—</span></div>
     </div>
 
+    <h2 class="section-title">Display</h2>
+    <div class="group" style="padding:12px 14px">
+      <div class="note" id="ts-label" style="padding:0 0 8px">Text size</div>
+      <div class="segmented" id="text-size" role="group" aria-labelledby="ts-label">
+        ${TEXT_SIZES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${v === (localStorage.getItem('pa.textSize') || '1')}">${l}</button>`).join('')}
+      </div>
+    </div>
+
     <h2 class="section-title">Sync</h2>
     <div id="sync-section"></div>
 
@@ -1263,8 +1432,13 @@ function renderSettings() {
     <p class="note" style="text-align:center;margin-top:28px">MOKDEX ${APP_VERSION}</p>`;
 
   const settingsToken = renderToken;
-  showValue(ownedItems(), $('#col-value'), $('#col-value-note'), () => settingsToken === renderToken);
+  showValue(ownedItems(), $('#col-value'), $('#col-value-note'), () => settingsToken === renderToken, (total) => recordValue(total, copies));
   drawSyncSection(settingsToken);
+  $('#text-size').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    localStorage.setItem('pa.textSize', b.dataset.v); applyTextSize();
+    for (const x of $('#text-size').querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+  };
 
   $('#export').onclick = () => {
     const blob = new Blob([store.exportBackup()], { type: 'application/json' });

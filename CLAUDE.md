@@ -32,6 +32,8 @@ a higher-res original would sharpen them.
 - `js/sync-core.js`: GitHub Contents API read/merge/write with sha + retry on 409 (pure, fetch injected)
 - `js/sync.js`: sync controller: token in localStorage `pa.ghToken`, when to sync, status
 - `tests/sync.test.mjs`: `node --test tests/` runs merge/sync tests against a fake GitHub (14 tests)
+- `js/chart.js`: daily collection-value snapshots (localStorage `pa.valueHistory`, this device only, max 730 days) and
+  the SVG line chart with touch/hover tooltip used on the home summary
 - `js/prices.js`: £ prices (TCGdex card detail pricing × ECB rate), cached 1 day in IndexedDB
 - `js/scan.js`: scanner engine: card edge detection + crop, OCR strips, Tesseract.js workers, number parsing,
   image signatures (dHash), set / any-set matching. Loaded on demand from the Scan tab.
@@ -108,6 +110,22 @@ a higher-res original would sharpen them.
   - Toasts: kinds `ok` (green tick) / `dup` (yellow); with Undo they stay 10 s, paused while touched/focused.
     iPhone web apps can't vibrate (`haptic()` only works on Android), so feedback is visual.
   - Prices show their source and "updated …" (card sheet note, scan sheet line). `getPrice()` returns `at`.
+- **iPhone feel (v0.9.0)**
+  - Large titles: top-level pages (no back button) show a 34px `#large-title` in the page; the bar's small centred
+    title fades in once it scrolls under the bar (`updateTopbar`, `.topbar.scrolled`). Back pages: small title only.
+  - Home summary: collection value (hero number, change ▲/▼ + % over 30/90 days/all, `pa.valueRange`), value chart,
+    cards / copies / sets started / duplicates. A snapshot is recorded whenever the home or Settings value finishes pricing.
+  - Page transitions: View Transitions API (`document.startViewTransition`) on hashchange: deeper = push slide,
+    back = pop slide, tab switch = fade; top bar and tab bar have their own transition names so they stay put.
+    Skipped with Reduce Motion or no API (instant).
+  - Sheets close by swiping down (grabber, or the sheet when scrolled to top; phone layout only; touch events so
+    iOS scrolling doesn't cancel the drag): past 1/3 height or a flick closes, otherwise springs back.
+  - Skeleton shapes (`skeletonRows/Grid/Set`) instead of spinners while sets/lists load.
+  - Text size (Settings › Display, `pa.textSize` 0.9/1/1.15/1.3): CSS `zoom: var(--ts)` on `.view`, `.large-title`
+    and the sheet's children (not the fixed sheet itself, which would push it off screen). Stat tiles wrap at large sizes.
+  - Scanner fixes found while testing: a live read waits for ≥ 8 foil frames (max +1.2 s) so a very fast read still
+    gets a reverse-holo guess; a distrusted in-set number (picture disagrees) now also searches every set before
+    offering look-alikes (fixed cards from another set whose number exists in the set being opened).
 - **ETB catalogue (researched 2026-12-08)**: Bulbapedia's Elite Trainer Box table read in a browser (it 403s fetch
   tools); every promo id/name then checked against TCGdex. XY and most SM/SwSh main-set boxes have no promo; every
   SV/ME box has one (Pokémon Center boxes: same number, stamped). Split boxes: sv01 014/013, sv04 065/066, sv05 097/098,
@@ -154,8 +172,8 @@ a higher-res original would sharpen them.
 - [x] v0.8.0: quick wins from the UI report (contrast, tap sizes, focus, reduced motion, sheet focus/inert, 10 s Undo,
       added tick, price source/date). Full test 2026-12-08: unit 14/14, live hover 5/5, upload 9/12 auto + 2 right-first,
       1 weak case (very dark photo, no set chosen yet).
-- [ ] Bigger UI work from the report: swipe-down sheets, slide transitions, large titles + collection summary,
-      skeleton loading, in-app text size, value-over-time chart.
+- [x] v0.9.0: large titles, home collection summary + value chart, slide transitions, swipe-down sheets, skeletons,
+      text size setting. Bench: upload 11/12 auto (was 9/12), live hover 5/5 (also at largest text size).
 
 ## Next steps
 1. User tests hover scanning with real cards on the iPhone: tune steadiness/contrast thresholds, and the foil thresholds
